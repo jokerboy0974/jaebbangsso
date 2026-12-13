@@ -1,0 +1,13 @@
+{
+  "name": "jaebbangso",
+  "private": true,
+  "version": "0.4.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "test:api": "node --test api/tests/api.test.js",
+    "build": "npm --prefix web-dashboard run build:public"
+  }
+}

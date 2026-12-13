@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2f4a3e">
+  <meta name="description" content="재빵소 — 학교 빵 자판기 앞 카메라로 남은 빵을 확인해요. 빵 남았나, 창문으로 보고 가요.">
+  <meta property="og:title" content="재빵소 · 빵 남았나, 창문으로 보고 가요">
+  <meta property="og:description" content="갓 구운 빵 말고, 갓 확인한 빵. 학교 빵 자판기 실시간 현황.">
+  <meta property="og:type" content="website">
+  <title>재빵소</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect x='18' y='38' width='84' height='72' rx='16' fill='%23FBDCC4'/%3E%3Cpath d='M12 34Q12 24 22 24H98Q108 24 108 34V46H12Z' fill='%23F29E74'/%3E%3Ccircle cx='60' cy='82' r='20' fill='%23E3F4EA'/%3E%3Cpath d='M44 94C44 70 76 70 76 94Z' fill='%23E8A06A'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@700&family=Gowun+Dodum&family=Jua&family=Nanum+Pen+Script&display=swap">
+  <link rel="stylesheet" href="/src/shopfront.css">
+</head>
+<body>
+<header class="fascia">
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="재빵소 처음 화면">
+      <svg viewBox="0 0 120 120" aria-hidden="true"><rect x="18" y="38" width="84" height="72" rx="16" fill="#FBDCC4"/><path d="M36 24H60V44A12 12 0 0 1 36 44Z" fill="#FFF8EF" stroke="#F29E74" stroke-width="4" stroke-linejoin="round"/><path d="M84 24H98Q108 24 108 34V44A12 12 0 0 1 84 44Z" fill="#FFF8EF" stroke="#F29E74" stroke-width="4" stroke-linejoin="round"/><path d="M12 34Q12 24 22 24H36V44A12 12 0 0 1 12 44Z" fill="#F29E74"/><path d="M60 24H84V44A12 12 0 0 1 60 44Z" fill="#F29E74"/><circle cx="60" cy="82" r="20" fill="#E3F4EA" stroke="#FFF8EF" stroke-width="5"/><path d="M47 90C47 73 73 73 73 90Q73 93 70 93H50Q47 93 47 90Z" fill="#E8A06A"/></svg>
+      <b>재빵소</b>
+    </a>
+    <span class="fascia-note">우리 학교 빵 자판기 앞</span>
+  </div>
+</header>
+<svg class="awning" aria-hidden="true">
+  <defs><pattern id="awning" width="56" height="40" patternUnits="userSpaceOnUse"><path d="M0 0H28V22A14 14 0 0 1 0 22Z" fill="#E07F55"/><path d="M28 0H56V22A14 14 0 0 1 28 22Z" fill="#FBEBD6"/></pattern></defs>
+  <rect width="100%" height="100%" fill="url(#awning)"/>
+</svg>
+
+<main class="wrap">
+  <section aria-labelledby="pageTitle">
+    <div class="window-top">
+      <h1 id="pageTitle">빵 남았나, 창문으로 보고 가요</h1>
+      <div class="sign" role="status" aria-live="polite">
+        <svg viewBox="0 0 160 46" aria-hidden="true"><path d="M22 46L80 5L138 46" stroke="#5B4632" stroke-width="2" fill="none"/><circle cx="80" cy="5" r="4.5" fill="#C99A4A"/></svg>
+        <div class="sign-board" id="signBoard"><span class="sign-title" id="signTitle">개업 준비중</span><span class="sign-sub" id="signSub">현황 확인 전</span></div>
+      </div>
+    </div>
+
+    <div class="stock-card" id="stockCard" data-status="idle">
+      <div class="stock-head">
+        <div>
+          <span class="stock-pill" id="stockPill">자판기 확인 중</span>
+          <h2 class="stock-headline" id="stockHeadline">빵 현황을 불러오고 있어요…</h2>
+          <p class="stock-meta" id="stockMeta">빵 종류·위치는 매일 달라져도 남아 있는 칸을 알려드려요.</p>
+        </div>
+        <div class="stock-actions">
+          <button type="button" class="btn" id="refreshStatusBtn">현황 새로고침</button>
+          <button type="button" class="btn solid cam-toggle" id="toggleCameraBtn" aria-expanded="false" aria-controls="cameraSection">📷 카메라로 직접 보기</button>
+        </div>
+      </div>
+
+      <div class="vending-map" id="vendingMap" aria-label="자판기 6단 칸별 빵 현황" hidden></div>
+      <p class="stock-footnote">※ 유리 반사나 조명에 따라 오차가 있을 수 있으니, 무슨 빵인지 궁금하면 <b>[카메라로 직접 보기]</b>로 바로 확인해 보세요.</p>
+    </div>
+
+    <div id="cameraSection" class="camera-section" hidden>
+      <div class="frame">
+        <span class="sample-badge" id="sampleBadge" hidden>합성 테스트 영상 · 실제 카메라 아님</span>
+        <span class="freshness-badge" id="freshnessBadge" hidden></span>
+        <div class="glass" id="glass" data-state="idle">
+          <img class="live-img" id="liveImg" alt="학교 빵 자판기 앞 실시간 카메라 화면">
+          <div class="dim" id="dimText">창문을 여는 중…</div>
+          <div class="shade">
+            <h2 id="shadeTitle">창문을 열어 확인해 보세요</h2>
+            <p id="shadeText">아래 버튼을 누르면 1분 동안 자판기 안쪽 화면을 실시간으로 볼 수 있어요.</p>
+            <button type="button" class="btn solid" id="shadeBtn" data-action="watch">창문 열어보기</button>
+            <svg class="shade-cord" viewBox="0 0 20 40" aria-hidden="true"><path d="M10 0V26" stroke="#8E5B34" stroke-width="2"/><circle cx="10" cy="32" r="6" fill="none" stroke="#8E5B34" stroke-width="2.5"/></svg>
+          </div>
+        </div>
+        <span class="decal" aria-hidden="true">갓 구운 빵 말고, 갓 확인한 빵</span>
+      </div>
+
+      <p id="connectionNotice" class="stream-notice" role="status" hidden></p>
+      <div class="controls">
+        <button type="button" class="btn" id="refreshBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>다시 보기</button>
+        <button type="button" class="btn" id="pauseBtn" disabled></button>
+        <span class="spacer"></span>
+        <button type="button" class="btn solid" id="fullscreenBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span id="fullscreenLabel">크게 보기</span></button>
+      </div>
+    </div>
+  </section>
+
+  <section class="about" aria-label="이용 안내">
+    <div class="about-text">
+      <p>재빵소는 자판기 유리창 안쪽만 비춰 남은 빵 유무와 실시간 화면을 보여줘요. 카메라 화면은 1회 1분(하루 5분)까지 볼 수 있고, 변화가 있을 때만 새 화면으로 바뀝니다.</p>
+      <p class="small">다른 탭으로 넘어가면 화면 갱신을 멈춰 학교 데이터와 배터리를 아껴요.</p>
+    </div>
+    <div class="aboard" aria-hidden="true"><div><strong>오늘의 안내</strong><span>빵 남았나<br>먼저 보고 가기!</span></div></div>
+  </section>
+</main>
+
+<div class="footer-line"></div>
+<footer class="wrap">
+  <span>재빵소 · 우리 학교 빵 자판기 앞 카메라</span>
+  <span class="footer-meta">동아리 SHIC · 6단 자동 감지 + 실시간 시점</span>
+</footer>
+
+<script type="module" src="/src/shopfront.js"></script>
+</body>
+</html>

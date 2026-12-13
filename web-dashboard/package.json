@@ -1,0 +1,20 @@
+{
+  "name": "jaebbangso-web",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "dev:public": "vite --mode camera --host 0.0.0.0",
+    "build": "vite build",
+    "build:public": "node scripts/build-public.mjs",
+    "preview": "vite preview --host 0.0.0.0",
+    "build:preview": "vite build --config vite.preview.config.js && node scripts/export-preview.mjs"
+  },
+  "devDependencies": {
+    "vite": "^6.3.5"
+  }
+}

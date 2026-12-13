@@ -1,0 +1,13 @@
+/legacy/
+/edge-pi/
+/docs/
+/scripts/
+/.agents/
+/api/tests/
+/preview.png
+/index.html
+/.venv/
+/.venv-pi/
+/.pi-data/
+.env.local
+.env*.local

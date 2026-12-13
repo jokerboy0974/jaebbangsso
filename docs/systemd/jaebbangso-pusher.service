@@ -1,0 +1,21 @@
+# /etc/systemd/system/jaebbangso-pusher.service
+# 라즈베리 파이 5 부팅 시 재빵소 v4 Push 업로더 자동 실행 서비스
+
+[Unit]
+Description=Jaebbangso SHIC v4 Camera Pusher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/2026-SHIC-BREAD-
+EnvironmentFile=/home/pi/2026-SHIC-BREAD-/edge-pi/camera.env
+ExecStart=/usr/bin/bash /home/pi/2026-SHIC-BREAD-/scripts/run-pusher.sh
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
