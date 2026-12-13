@@ -186,6 +186,7 @@ test('admin password hashing verifies valid password and rejects invalid hashes'
   const hash = hashPassword('shic-bread-2026!');
   assert.match(hash, /^scrypt\$16384\$8\$1\$[0-9a-f]+\$[0-9a-f]+$/);
   assert.equal(verifyPassword('shic-bread-2026!', hash), true);
+  assert.equal(verifyPassword('shic-bread-2026!', `${hash.slice(0, 80)}\r\n${hash.slice(80)}`), true);
   assert.equal(verifyPassword('wrong-password', hash), false);
   assert.equal(verifyPassword('shic-bread-2026!', 'scrypt$1024$8$1$00$00'), false);
   assert.equal(verifyPassword('shic-bread-2026!', 'invalid-format'), false);
@@ -262,10 +263,11 @@ test('admin login, CSRF protection, settings validation, status sync, and logout
   // 2026-12-14 10:00:00 KST (Monday)
   const currentMs = Date.UTC(2026, 11, 14, 1, 0, 0);
   const store = new MemoryStore(() => currentMs);
+  const rawHash = hashPassword('shic-secret-pass');
   const env = makeEnv({
     CAMERA_ALWAYS_OPEN: 'false',
-    ADMIN_USERNAME: 'shic-admin',
-    ADMIN_PASSWORD_HASH: hashPassword('shic-secret-pass'),
+    ADMIN_USERNAME: 'shic-admin\r\n',
+    ADMIN_PASSWORD_HASH: `${rawHash.slice(0, 80)}\r\n${rawHash.slice(80)}`,
   });
   const adminHandler = createAdminHandler({ store, env, now: () => currentMs });
   const statusHandler = createStatusHandler({ store, env, now: () => currentMs });

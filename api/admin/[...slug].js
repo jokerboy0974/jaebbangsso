@@ -169,7 +169,8 @@ export function createAdminHandler(deps = {}) {
       const username = typeof body?.username === 'string' ? body.username.trim() : '';
       const password = typeof body?.password === 'string' ? body.password : '';
 
-      const userOk = safeEqual(username, env.ADMIN_USERNAME);
+      const expectedUser = String(env.ADMIN_USERNAME || '').trim();
+      const userOk = safeEqual(username, expectedUser);
       const passOk = verifyPassword(password, env.ADMIN_PASSWORD_HASH);
       if (!(userOk && passOk)) {
         await store.incr(failKey);
@@ -183,11 +184,11 @@ export function createAdminHandler(deps = {}) {
       }
 
       await store.del(failKey);
-      const { token, csrfToken } = await createAdminSession(store, env.ADMIN_USERNAME);
+      const { token, csrfToken } = await createAdminSession(store, expectedUser);
       return sendJson(
         res,
         200,
-        { ok: true, username: env.ADMIN_USERNAME, csrfToken },
+        { ok: true, username: expectedUser, csrfToken },
         {
           ...NO_STORE,
           'Set-Cookie': formatAdminCookie(token, isHttpsRequest(req, env)),

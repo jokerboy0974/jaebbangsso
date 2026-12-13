@@ -45,7 +45,7 @@ export function verifyPassword(password, storedHash) {
   if (typeof password !== 'string' || password.length === 0 || typeof storedHash !== 'string') {
     return false;
   }
-  const parts = storedHash.trim().split('$');
+  const parts = storedHash.replace(/\s+/g, '').split('$');
   let N = SCRYPT_DEFAULTS.N;
   let r = SCRYPT_DEFAULTS.r;
   let p = SCRYPT_DEFAULTS.p;
@@ -87,7 +87,10 @@ export function verifyPassword(password, storedHash) {
 }
 
 export function isAdminConfigured(env = process.env) {
-  return Boolean(env?.ADMIN_USERNAME && env?.ADMIN_PASSWORD_HASH);
+  return Boolean(
+    String(env?.ADMIN_USERNAME || '').trim() &&
+    String(env?.ADMIN_PASSWORD_HASH || '').trim()
+  );
 }
 
 export function getClientIpHash(req, secret) {
