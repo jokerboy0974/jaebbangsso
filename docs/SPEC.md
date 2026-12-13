@@ -51,13 +51,15 @@
 - [api/status.js](file:///c:/Users/dugi/Desktop/자판기/api/status.js): `GET /api/status` — `s-maxage=2` 캐시, 운영 여부·`frameSeq`·`ageSeconds`·`stale`(90초) 반환.
 - [api/watch.js](file:///c:/Users/dugi/Desktop/자판기/api/watch.js): `POST /api/watch` — 빈 JSON 요청만 허용, 익명 `HttpOnly` 쿠키 기반 1회 60초(새로고침 유지)·일일 300초·쿨다운 30초 제어.
 - [api/frame.js](file:///c:/Users/dugi/Desktop/자판기/api/frame.js): `GET /api/frame?v=<seq>` — `cross-site` 핫링킹 차단 및 `Cache-Control: public, max-age=60, s-maxage=120, immutable` 응답.
-- [api/admin/[...slug].js](file:///c:/Users/dugi/Desktop/자판기/api/admin/%5B...slug%5D.js): 관리자 인증 구현 전까지 모든 `/api/admin/*` 요청 `403` 차단.
+- [api/_lib/adminAuth.js](file:///c:/Users/dugi/Desktop/자판기/api/_lib/adminAuth.js) · [scripts/hash-admin-password.mjs](file:///c:/Users/dugi/Desktop/자판기/scripts/hash-admin-password.mjs): Node `scrypt` 비밀번호 검증·세션 쿠키(`jb_admin`)·CSRF·로그인 시도 제한·설정 스키마 검증.
+- [api/admin/[...slug].js](file:///c:/Users/dugi/Desktop/자판기/api/admin/%5B...slug%5D.js): `/api/admin/me`, `/api/admin/login`, `/api/admin/logout`, `/api/admin/settings`(Redis `jb:settings` 조회/저장) 처리.
 
-### 2.3 학생용 웹 화면 (`web-dashboard/`)
+### 2.3 학생용 웹 화면 & 관리자 페이지 (`web-dashboard/`)
 - [web-dashboard/index.html](file:///c:/Users/dugi/Desktop/자판기/web-dashboard/index.html), [src/shopfront.css](file:///c:/Users/dugi/Desktop/자판기/web-dashboard/src/shopfront.css), [src/shopfront.js](file:///c:/Users/dugi/Desktop/자판기/web-dashboard/src/shopfront.js)
-- 기본 화면에서 이미지 전송 없이 **'빵 있어요! (약 N칸 남음)'** 상태 배너와 **6단 미니 자판기 맵(60~10번대)** 표시.
+- 기본 화면에서 이미지 전송 없이 **'빵 있어요! (약 N칸 남음)'** 상태 배너와 **6단 미니 자판기 맵(60~10번대)** 표시 (`camera_off`, `closed_date`, `closed_hours` 사유별 안내 구분).
 - **`[📷 카메라로 직접 보기]`** 버튼을 눌렀을 때만 카메라 창문이 펼쳐져 `POST /api/watch` 후 2초마다 `GET /api/status` 확인 → `frameSeq` 변경 시에만 `Image()` 더블버퍼링으로 `/api/frame?v=<seq>` 교체, 탭 이탈 시 즉시 중지.
 - 카메라 주소 변경 모달(`settingsDialog`)·`localStorage` 완전 제거(구 `cameraConnection.js`는 `legacy/` 격리).
+- [web-dashboard/admin.html](file:///c:/Users/dugi/Desktop/자판기/web-dashboard/admin.html), [src/admin.css](file:///c:/Users/dugi/Desktop/자판기/web-dashboard/src/admin.css), [src/admin.js](file:///c:/Users/dugi/Desktop/자판기/web-dashboard/src/admin.js): 학생 화면과 분리된 `/admin` 전용 관리자 페이지(`noindex, nofollow`, 카메라 전원·운영 모드·요일·시간·휴교일·시청 제한 관리).
 
 ---
 
@@ -71,11 +73,12 @@
 | `WATCH_TOKEN_SECRET` | 필수 | 익명 쿠키 해시 솔트용 랜덤 비밀키 |
 | `SITE_ORIGIN` | 권장 | 동일 출처 검증용 정식 Vercel 도메인 (예: `https://jaebbangso.vercel.app`) |
 | `CAMERA_ALWAYS_OPEN` | 선택 | 현장 테스트 시 시간 제한 임시 해제용 (`true`일 때만 상시 개방) |
+| `ADMIN_USERNAME` | 관리자 사용 시 필수 | `/admin` 로그인용 동아리 공용 관리자 아이디 |
+| `ADMIN_PASSWORD_HASH` | 관리자 사용 시 필수 | `npm run admin:hash`로 생성한 `scrypt$...` 비밀번호 해시 |
 
 ---
 
-## 4. 남은 작업 (현장 배포 및 향후 관리자 기능)
+## 4. 남은 작업 (현장 배포 및 설정)
 
-1. **Vercel + Upstash 배포:** Vercel 프로젝트 연결 후 위 환경 변수를 등록하고 `vercel --prod` 배포.
+1. **관리자 계정 환경 변수 등록 & 배포:** `npm run admin:hash`로 해시를 생성한 뒤 Vercel Production에 `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`를 등록하고 GitHub `main` 푸시(Vercel 자동 배포)로 반영.
 2. **라즈베리 파이 현장 설치:** `edge-pi/camera_preview.py`(`8081`)로 자판기 유리창 화각을 확인한 뒤 `edge-pi/camera.env`에 `BREAD_CROP`과 `BREAD_UPLOAD_URL`, `BREAD_DEVICE_TOKEN`을 입력하고 `jaebbangso-pusher.service` 등록.
-3. **향후 관리자 인증 (선택):** 원격으로 운영 시간·휴교일·카메라 ON/OFF를 바꾸고 싶을 때만 소유자·관리자 로그인(Argon2id/scrypt + 서버 세션 + CSRF)을 추가해 `/api/admin/*` 활성화.

@@ -1,4 +1,14 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
-// The supplied storefront is a single camera page with no framework or DB runtime.
-export default defineConfig({});
+// Student storefront (index.html) and admin console (admin.html) are built as separate entrypoints.
+export default defineConfig({
+  build: {
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL('./index.html', import.meta.url)),
+        admin: fileURLToPath(new URL('./admin.html', import.meta.url)),
+      },
+    },
+  },
+});

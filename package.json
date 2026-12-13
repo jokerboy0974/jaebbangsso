@@ -8,6 +8,7 @@
   },
   "scripts": {
     "test:api": "node --test api/tests/api.test.js",
-    "build": "npm --prefix web-dashboard run build:public"
+    "build": "npm --prefix web-dashboard run build:public",
+    "admin:hash": "node scripts/hash-admin-password.mjs"
   }
 }

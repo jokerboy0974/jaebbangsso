@@ -83,13 +83,33 @@ function renderVendingMap(inventory) {
   vendingMap.hidden = false;
 }
 
+function closedShadeFor(status) {
+  if (status?.reason === 'camera_off') {
+    return ['카메라가 꺼져 있어요', '관리자가 카메라를 잠시 꺼 두었어요. 운영 재개 후 다시 볼 수 있어요.', '상태 새로고침', 'status'];
+  }
+  if (status?.reason === 'closed_date') {
+    return ['오늘은 휴교일이에요', '휴교일에는 자판기 창문이 열리지 않아요. 다음 등교일에 다시 확인해 주세요.', '상태 새로고침', 'status'];
+  }
+  return null;
+}
+
 function renderInventory(status) {
   if (!status) return;
   if (!status.open) {
     stockCard.dataset.status = 'closed';
-    $('#stockPill').textContent = '운영 종료';
-    $('#stockHeadline').textContent = '지금은 자판기 운영 시간이 아니에요';
-    $('#stockMeta').textContent = `평일 ${status.policy?.opens || '08:00'} ~ ${status.policy?.closes || '17:00'}에 현황과 카메라가 열립니다.`;
+    if (status.reason === 'camera_off') {
+      $('#stockPill').textContent = '카메라 꺼짐';
+      $('#stockHeadline').textContent = '관리자가 카메라를 잠시 꺼 두었어요';
+      $('#stockMeta').textContent = '운영 재개 후 다시 확인할 수 있어요.';
+    } else if (status.reason === 'closed_date') {
+      $('#stockPill').textContent = '휴교일';
+      $('#stockHeadline').textContent = '오늘은 휴교일이라 운영하지 않아요';
+      $('#stockMeta').textContent = '다음 등교일 평일 운영 시간에 다시 열립니다.';
+    } else {
+      $('#stockPill').textContent = '운영 종료';
+      $('#stockHeadline').textContent = '지금은 자판기 운영 시간이 아니에요';
+      $('#stockMeta').textContent = `평일 ${status.policy?.opens || '08:00'} ~ ${status.policy?.closes || '17:00'}에 현황과 카메라가 열립니다.`;
+    }
     vendingMap.hidden = true;
     return;
   }
@@ -227,7 +247,7 @@ async function pollStatus() {
     const status = await fetchStatus();
     renderInventory(status);
     if (!status.open) {
-      stopWatching('closed');
+      stopWatching('closed', closedShadeFor(status));
       return;
     }
     sampleBadge.hidden = !status.sample;
@@ -343,7 +363,7 @@ async function initStatus() {
     pollIntervalMs = status.policy?.pollIntervalMs || 2000;
     renderInventory(status);
     if (!status.open) {
-      setState('closed');
+      setState('closed', closedShadeFor(status));
     } else if (status.stale && status.hasFrame) {
       setState('error');
     } else {

@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#2f4a3e">
+  <title>재빵소 관리자 · 운영 설정</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect x='18' y='38' width='84' height='72' rx='16' fill='%23FBDCC4'/%3E%3Cpath d='M12 34Q12 24 22 24H98Q108 24 108 34V46H12Z' fill='%23F29E74'/%3E%3Ccircle cx='60' cy='82' r='20' fill='%23E3F4EA'/%3E%3Cpath d='M44 94C44 70 76 70 76 94Z' fill='%23E8A06A'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@700&family=Gowun+Dodum&family=Jua&display=swap">
+  <link rel="stylesheet" href="/src/shopfront.css">
+  <link rel="stylesheet" href="/src/admin.css">
+</head>
+<body>
+<header class="fascia">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="재빵소 학생 화면으로 이동">
+      <svg viewBox="0 0 120 120" aria-hidden="true"><rect x="18" y="38" width="84" height="72" rx="16" fill="#FBDCC4"/><path d="M36 24H60V44A12 12 0 0 1 36 44Z" fill="#FFF8EF" stroke="#F29E74" stroke-width="4" stroke-linejoin="round"/><path d="M84 24H98Q108 24 108 34V44A12 12 0 0 1 84 44Z" fill="#FFF8EF" stroke="#F29E74" stroke-width="4" stroke-linejoin="round"/><path d="M12 34Q12 24 22 24H36V44A12 12 0 0 1 12 44Z" fill="#F29E74"/><path d="M60 24H84V44A12 12 0 0 1 60 44Z" fill="#F29E74"/><circle cx="60" cy="82" r="20" fill="#E3F4EA" stroke="#FFF8EF" stroke-width="5"/><path d="M47 90C47 73 73 73 73 90Q73 93 70 93H50Q47 93 47 90Z" fill="#E8A06A"/></svg>
+      <b>재빵소</b>
+    </a>
+    <div class="admin-header-right">
+      <span class="fascia-note">관리자 모드</span>
+      <a class="btn admin-home-link" href="/">학생 화면으로</a>
+    </div>
+  </div>
+</header>
+<svg class="awning" aria-hidden="true">
+  <defs><pattern id="awning" width="56" height="40" patternUnits="userSpaceOnUse"><path d="M0 0H28V22A14 14 0 0 1 0 22Z" fill="#E07F55"/><path d="M28 0H56V22A14 14 0 0 1 28 22Z" fill="#FBEBD6"/></pattern></defs>
+  <rect width="100%" height="100%" fill="url(#awning)"/>
+</svg>
+
+<main class="wrap admin-main">
+  <section id="loginSection" class="admin-card admin-login-card" aria-labelledby="loginTitle">
+    <h1 id="loginTitle" class="admin-title">동아리 관리자 로그인</h1>
+    <p class="admin-lead">자판기 운영 시간, 휴교일, 카메라 전원을 원격으로 관리합니다.</p>
+
+    <div id="notConfiguredBanner" class="admin-banner warn" role="alert" hidden>
+      <strong>아직 관리자 계정이 설정되지 않았어요.</strong>
+      <p>프로젝트 폴더에서 <code>npm run admin:hash</code>로 비밀번호 해시를 만든 뒤 Vercel 환경 변수 <code>ADMIN_USERNAME</code>, <code>ADMIN_PASSWORD_HASH</code>를 등록해 주세요.</p>
+    </div>
+
+    <form id="loginForm" class="admin-form" novalidate>
+      <div class="field">
+        <label for="adminUsername">관리자 아이디</label>
+        <span id="username-hint" class="hint">Vercel에 등록한 <code>ADMIN_USERNAME</code>을 입력하세요.</span>
+        <input
+          id="adminUsername"
+          name="username"
+          type="text"
+          autocomplete="username"
+          spellcheck="false"
+          autocapitalize="none"
+          autocorrect="off"
+          enterkeyhint="next"
+          required
+          aria-invalid="false"
+          aria-describedby="username-hint"
+          data-error="username-error"
+        >
+        <div id="username-error" class="error-msg">
+          <span role="img" aria-label="오류">❌</span> 관리자 아이디를 입력해 주세요.
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="adminPassword">비밀번호</label>
+        <span id="password-hint" class="hint">8자 이상의 동아리 공용 관리자 비밀번호를 입력하세요.</span>
+        <div class="pw-row">
+          <input
+            id="adminPassword"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            enterkeyhint="done"
+            required
+            aria-invalid="false"
+            aria-describedby="password-hint"
+            data-error="password-error"
+          >
+          <button
+            type="button"
+            class="btn pw-toggle"
+            id="togglePasswordBtn"
+            aria-pressed="false"
+            aria-controls="adminPassword"
+          >보기</button>
+        </div>
+        <div id="password-error" class="error-msg">
+          <span role="img" aria-label="오류">❌</span> 비밀번호를 입력해 주세요.
+        </div>
+      </div>
+
+      <div class="admin-actions">
+        <button type="submit" class="btn solid" id="loginSubmitBtn">관리자 로그인</button>
+      </div>
+      <p id="loginStatus" class="form-status" role="status" aria-live="polite" hidden></p>
+    </form>
+  </section>
+
+  <section id="dashboardSection" class="admin-dashboard" aria-labelledby="dashTitle" hidden>
+    <div class="admin-topbar">
+      <div>
+        <h1 id="dashTitle" class="admin-title">자판기 운영 관리</h1>
+        <p class="admin-whoami" id="adminWhoami">로그인 확인 중…</p>
+      </div>
+      <div class="admin-topbar-actions">
+        <button type="button" class="btn" id="reloadSettingsBtn">상태 새로고침</button>
+        <button type="button" class="btn" id="logoutBtn">로그아웃</button>
+      </div>
+    </div>
+
+    <div id="envOverrideBanner" class="admin-banner warn" role="status" hidden></div>
+
+    <article class="admin-card" aria-labelledby="liveCardTitle">
+      <div class="card-head">
+        <div>
+          <h2 id="liveCardTitle">실시간 장치 · 공개 상태</h2>
+          <p class="card-sub">라즈베리 파이 송출 현황과 학생 화면 공개 여부를 확인합니다.</p>
+        </div>
+        <span id="liveOpenPill" class="stock-pill">확인 중</span>
+      </div>
+      <dl class="status-grid">
+        <div>
+          <dt>공개 사유</dt>
+          <dd id="statusReasonText">-</dd>
+        </div>
+        <div>
+          <dt>카메라 연결</dt>
+          <dd id="deviceConnText">-</dd>
+        </div>
+        <div>
+          <dt>최신 프레임</dt>
+          <dd id="deviceFrameText">-</dd>
+        </div>
+        <div>
+          <dt>남은 빵 감지</dt>
+          <dd id="deviceInventoryText">-</dd>
+        </div>
+      </dl>
+    </article>
+
+    <form id="settingsForm" class="admin-card admin-form" novalidate aria-labelledby="settingsCardTitle">
+      <div class="card-head">
+        <div>
+          <h2 id="settingsCardTitle">운영 정책 설정</h2>
+          <p class="card-sub">저장 즉시 Upstash Redis에 반영되어 학생 화면과 API 정책이 바뀝니다.</p>
+        </div>
+      </div>
+
+      <div class="toggle-box">
+        <div>
+          <label class="toggle-title" for="cameraEnabled">카메라 공개 전원</label>
+          <p class="hint">끄면 운영 시간과 관계없이 학생 화면에 "관리자가 카메라를 잠시 꺼 두었어요"가 표시됩니다.</p>
+        </div>
+        <label class="switch-label">
+          <input type="checkbox" id="cameraEnabled" name="cameraEnabled">
+          <span id="cameraEnabledLabel">켜짐</span>
+        </label>
+      </div>
+
+      <fieldset class="fieldset">
+        <legend>운영 모드</legend>
+        <div class="radio-row">
+          <label class="choice-chip">
+            <input type="radio" name="mode" value="scheduled" checked>
+            <span>정규 시간표 운영 (권장)</span>
+          </label>
+          <label class="choice-chip">
+            <input type="radio" name="mode" value="always_open">
+            <span>24시간 상시 공개 (행사·테스트용)</span>
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset class="fieldset">
+        <legend>운영 요일</legend>
+        <div class="weekday-row" id="weekdaysGroup">
+          <label class="choice-chip"><input type="checkbox" name="weekdays" value="1"><span>월</span></label>
+          <label class="choice-chip"><input type="checkbox" name="weekdays" value="2"><span>화</span></label>
+          <label class="choice-chip"><input type="checkbox" name="weekdays" value="3"><span>수</span></label>
+          <label class="choice-chip"><input type="checkbox" name="weekdays" value="4"><span>목</span></label>
+          <label class="choice-chip"><input type="checkbox" name="weekdays" value="5"><span>금</span></label>
+          <label class="choice-chip"><input type="checkbox" name="weekdays" value="6"><span>토</span></label>
+          <label class="choice-chip"><input type="checkbox" name="weekdays" value="7"><span>일</span></label>
+        </div>
+      </fieldset>
+
+      <div class="time-grid">
+        <div class="field">
+          <label for="opensTime">여는 시각 (KST)</label>
+          <span id="opens-hint" class="hint">24시간 형식(예: 08:00)</span>
+          <input
+            type="time"
+            id="opensTime"
+            name="opens"
+            required
+            aria-invalid="false"
+            aria-describedby="opens-hint"
+            data-error="opens-error"
+          >
+          <div id="opens-error" class="error-msg">
+            <span role="img" aria-label="오류">❌</span> 올바른 여는 시각을 선택해 주세요.
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="closesTime">닫는 시각 (KST)</label>
+          <span id="closes-hint" class="hint">여는 시각보다 늦어야 합니다(예: 17:00)</span>
+          <input
+            type="time"
+            id="closesTime"
+            name="closes"
+            required
+            aria-invalid="false"
+            aria-describedby="closes-hint"
+            data-error="closes-error"
+          >
+          <div id="closes-error" class="error-msg">
+            <span role="img" aria-label="오류">❌</span> 닫는 시각은 여는 시각보다 늦어야 합니다.
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="closedDateInput">휴교일 지정 (최대 60일)</label>
+        <span id="closed-date-hint" class="hint">시험기간 대체휴업일·개교기념일 등을 추가하면 해당 날짜에는 종일 휴교 안내가 뜹니다.</span>
+        <div class="date-add-row">
+          <input
+            type="date"
+            id="closedDateInput"
+            aria-invalid="false"
+            aria-describedby="closed-date-hint"
+          >
+          <button type="button" class="btn" id="addClosedDateBtn">휴교일 추가</button>
+        </div>
+        <ul id="closedDatesList" class="date-chip-list" aria-label="등록된 휴교일 목록"></ul>
+      </div>
+
+      <details class="advanced-box">
+        <summary>시청 제한 세부 설정 (1회 · 일일 · 쿨다운)</summary>
+        <div class="advanced-grid">
+          <div class="field">
+            <label for="watchSecondsInput">1회 시청 시간 (15~300초)</label>
+            <span id="watch-hint" class="hint">창문 열기 1회당 최대 시청 시간</span>
+            <input
+              type="number"
+              id="watchSecondsInput"
+              name="watchSeconds"
+              min="15"
+              max="300"
+              step="1"
+              inputmode="numeric"
+              required
+              aria-invalid="false"
+              aria-describedby="watch-hint"
+              data-error="watch-error"
+            >
+            <div id="watch-error" class="error-msg">
+              <span role="img" aria-label="오류">❌</span> 15~300 사이의 정수를 입력하세요.
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="dailySecondsInput">일일 시청 한도 (60~1800초)</label>
+            <span id="daily-hint" class="hint">1회 시청 시간 이상이어야 합니다.</span>
+            <input
+              type="number"
+              id="dailySecondsInput"
+              name="dailySeconds"
+              min="60"
+              max="1800"
+              step="1"
+              inputmode="numeric"
+              required
+              aria-invalid="false"
+              aria-describedby="daily-hint"
+              data-error="daily-error"
+            >
+            <div id="daily-error" class="error-msg">
+              <span role="img" aria-label="오류">❌</span> 60~1800 사이이며 1회 시청 시간 이상이어야 합니다.
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="cooldownSecondsInput">재시청 대기 (0~300초)</label>
+            <span id="cooldown-hint" class="hint">시청 종료 후 다시 열기까지 대기 시간</span>
+            <input
+              type="number"
+              id="cooldownSecondsInput"
+              name="cooldownSeconds"
+              min="0"
+              max="300"
+              step="1"
+              inputmode="numeric"
+              required
+              aria-invalid="false"
+              aria-describedby="cooldown-hint"
+              data-error="cooldown-error"
+            >
+            <div id="cooldown-error" class="error-msg">
+              <span role="img" aria-label="오류">❌</span> 0~300 사이의 정수를 입력하세요.
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <div class="admin-actions">
+        <button type="submit" class="btn solid" id="saveSettingsBtn">설정 저장</button>
+      </div>
+      <p id="saveStatus" class="form-status" role="status" aria-live="polite" hidden></p>
+    </form>
+  </section>
+</main>
+
+<div class="footer-line"></div>
+<footer class="wrap">
+  <span>재빵소 · 동아리 SHIC 관리자 콘솔</span>
+  <span class="footer-meta">세션은 8시간 유지되며 검색 엔진 색인이 차단됩니다.</span>
+</footer>
+
+<script type="module" src="/src/admin.js"></script>
+</body>
+</html>

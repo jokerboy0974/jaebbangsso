@@ -5,7 +5,8 @@ import { createDeviceFrameHandler } from '../device/frame.js';
 import { createStatusHandler } from '../status.js';
 import { createWatchHandler } from '../watch.js';
 import { createFrameHandler } from '../frame.js';
-import adminHandler from '../admin/[...slug].js';
+import { createAdminHandler } from '../admin/[...slug].js';
+import { hashPassword, verifyPassword } from '../_lib/adminAuth.js';
 
 const SAMPLE_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0xff, 0xd9]);
 
@@ -157,7 +158,7 @@ test('watch enforces empty JSON, refresh freeze, cooldown, and daily limit', asy
   assert.equal(dailyRes.json().reason, 'daily_limit');
 });
 
-test('frame serves immutable JPEG by seq, blocks cross-site hotlink, and admin returns 403', async () => {
+test('frame serves immutable JPEG by seq and blocks cross-site hotlink', async () => {
   const currentMs = 1_700_000_000_000;
   const store = new MemoryStore(() => currentMs);
   const env = makeEnv();
@@ -179,8 +180,206 @@ test('frame serves immutable JPEG by seq, blocks cross-site hotlink, and admin r
   assert.equal(imgRes.headers['content-type'], 'image/jpeg');
   assert.match(imgRes.headers['cache-control'], /immutable/);
   assert.deepEqual(imgRes.buffer(), SAMPLE_JPEG);
+});
 
-  const adminRes = mockRes();
-  adminHandler({ method: 'GET', url: '/api/admin/settings' }, adminRes);
-  assert.equal(adminRes.statusCode, 403);
+test('admin password hashing verifies valid password and rejects invalid hashes', () => {
+  const hash = hashPassword('shic-bread-2026!');
+  assert.match(hash, /^scrypt\$16384\$8\$1\$[0-9a-f]+\$[0-9a-f]+$/);
+  assert.equal(verifyPassword('shic-bread-2026!', hash), true);
+  assert.equal(verifyPassword('wrong-password', hash), false);
+  assert.equal(verifyPassword('shic-bread-2026!', 'scrypt$1024$8$1$00$00'), false);
+  assert.equal(verifyPassword('shic-bread-2026!', 'invalid-format'), false);
+});
+
+test('admin endpoints handle unconfigured env, origin check, and login rate limit', async () => {
+  let currentMs = 1_700_000_000_000;
+  const store = new MemoryStore(() => currentMs);
+
+  const unconfiguredAdmin = createAdminHandler({ store, env: makeEnv(), now: () => currentMs });
+  const meUnconf = mockRes();
+  await unconfiguredAdmin({ method: 'GET', url: '/api/admin/me', headers: {} }, meUnconf);
+  assert.equal(meUnconf.statusCode, 200);
+  assert.deepEqual(meUnconf.json(), { ok: true, configured: false, authenticated: false });
+
+  const loginUnconf = mockRes();
+  await unconfiguredAdmin(
+    { method: 'POST', url: '/api/admin/login', headers: { origin: 'https://jaebbangso.vercel.app' }, body: '{"username":"a","password":"b"}' },
+    loginUnconf
+  );
+  assert.equal(loginUnconf.statusCode, 503);
+
+  const settingsUnauth = mockRes();
+  await unconfiguredAdmin({ method: 'GET', url: '/api/admin/settings', headers: {} }, settingsUnauth);
+  assert.equal(settingsUnauth.statusCode, 401);
+
+  const env = makeEnv({
+    ADMIN_USERNAME: 'shic-admin',
+    ADMIN_PASSWORD_HASH: hashPassword('correct-horse-battery'),
+  });
+  const adminHandler = createAdminHandler({ store, env, now: () => currentMs });
+
+  const crossOrigin = mockRes();
+  await adminHandler(
+    {
+      method: 'POST',
+      url: '/api/admin/login',
+      headers: { origin: 'https://evil.example', 'x-forwarded-for': '203.0.113.10' },
+      body: JSON.stringify({ username: 'shic-admin', password: 'correct-horse-battery' }),
+    },
+    crossOrigin
+  );
+  assert.equal(crossOrigin.statusCode, 403);
+
+  for (let i = 0; i < 5; i++) {
+    const badLogin = mockRes();
+    await adminHandler(
+      {
+        method: 'POST',
+        url: '/api/admin/login',
+        headers: { origin: env.SITE_ORIGIN, 'x-forwarded-for': '203.0.113.10' },
+        body: JSON.stringify({ username: 'shic-admin', password: 'wrong-password' }),
+      },
+      badLogin
+    );
+    assert.equal(badLogin.statusCode, 401);
+  }
+
+  const rateLimited = mockRes();
+  await adminHandler(
+    {
+      method: 'POST',
+      url: '/api/admin/login',
+      headers: { origin: env.SITE_ORIGIN, 'x-forwarded-for': '203.0.113.10' },
+      body: JSON.stringify({ username: 'shic-admin', password: 'correct-horse-battery' }),
+    },
+    rateLimited
+  );
+  assert.equal(rateLimited.statusCode, 429);
+  assert.equal(rateLimited.json().reason, 'rate_limited');
+});
+
+test('admin login, CSRF protection, settings validation, status sync, and logout', async () => {
+  // 2026-12-14 10:00:00 KST (Monday)
+  const currentMs = Date.UTC(2026, 11, 14, 1, 0, 0);
+  const store = new MemoryStore(() => currentMs);
+  const env = makeEnv({
+    CAMERA_ALWAYS_OPEN: 'false',
+    ADMIN_USERNAME: 'shic-admin',
+    ADMIN_PASSWORD_HASH: hashPassword('shic-secret-pass'),
+  });
+  const adminHandler = createAdminHandler({ store, env, now: () => currentMs });
+  const statusHandler = createStatusHandler({ store, env, now: () => currentMs });
+
+  const loginRes = mockRes();
+  await adminHandler(
+    {
+      method: 'POST',
+      url: '/api/admin/login',
+      headers: { origin: env.SITE_ORIGIN, 'x-forwarded-for': '198.51.100.5' },
+      body: JSON.stringify({ username: 'shic-admin', password: 'shic-secret-pass' }),
+    },
+    loginRes
+  );
+  assert.equal(loginRes.statusCode, 200);
+  const { csrfToken } = loginRes.json();
+  assert.ok(csrfToken);
+  const cookieHeader = loginRes.headers['set-cookie'].split(';')[0];
+
+  const meRes = mockRes();
+  await adminHandler({ method: 'GET', url: '/api/admin/me', headers: { cookie: cookieHeader } }, meRes);
+  assert.equal(meRes.statusCode, 200);
+  assert.equal(meRes.json().authenticated, true);
+  assert.equal(meRes.json().username, 'shic-admin');
+
+  const getSettingsRes = mockRes();
+  await adminHandler({ method: 'GET', url: '/api/admin/settings', headers: { cookie: cookieHeader } }, getSettingsRes);
+  assert.equal(getSettingsRes.statusCode, 200);
+  assert.equal(getSettingsRes.json().open, true);
+
+  // Reject missing/wrong CSRF
+  const noCsrfRes = mockRes();
+  await adminHandler(
+    {
+      method: 'PUT',
+      url: '/api/admin/settings',
+      headers: { origin: env.SITE_ORIGIN, cookie: cookieHeader },
+      body: JSON.stringify({ cameraEnabled: false }),
+    },
+    noCsrfRes
+  );
+  assert.equal(noCsrfRes.statusCode, 403);
+
+  // Reject invalid time window, invalid calendar date, and unknown keys
+  for (const badPayload of [
+    { opens: '18:00', closes: '08:00' },
+    { closedDates: ['2026-02-30'] },
+    { unknownField: true },
+  ]) {
+    const badRes = mockRes();
+    await adminHandler(
+      {
+        method: 'PUT',
+        url: '/api/admin/settings',
+        headers: { origin: env.SITE_ORIGIN, cookie: cookieHeader, 'x-admin-csrf': csrfToken },
+        body: JSON.stringify(badPayload),
+      },
+      badRes
+    );
+    assert.equal(badRes.statusCode, 400);
+  }
+
+  // Apply closedDates -> /api/status reports closed_date
+  const holidayRes = mockRes();
+  await adminHandler(
+    {
+      method: 'PUT',
+      url: '/api/admin/settings',
+      headers: { origin: env.SITE_ORIGIN, cookie: cookieHeader, 'x-admin-csrf': csrfToken },
+      body: JSON.stringify({ closedDates: ['2026-12-14'] }),
+    },
+    holidayRes
+  );
+  assert.equal(holidayRes.statusCode, 200);
+  assert.equal(holidayRes.json().open, false);
+  assert.equal(holidayRes.json().reason, 'closed_date');
+
+  const statusHoliday = mockRes();
+  await statusHandler({ method: 'GET', url: '/api/status', headers: {} }, statusHoliday);
+  assert.equal(statusHoliday.json().open, false);
+  assert.equal(statusHoliday.json().reason, 'closed_date');
+
+  // Apply cameraEnabled: false -> /api/status reports camera_off
+  const camOffRes = mockRes();
+  await adminHandler(
+    {
+      method: 'PUT',
+      url: '/api/admin/settings',
+      headers: { origin: env.SITE_ORIGIN, cookie: cookieHeader, 'x-admin-csrf': csrfToken },
+      body: JSON.stringify({ cameraEnabled: false, closedDates: [] }),
+    },
+    camOffRes
+  );
+  assert.equal(camOffRes.statusCode, 200);
+  assert.equal(camOffRes.json().reason, 'camera_off');
+
+  const statusCamOff = mockRes();
+  await statusHandler({ method: 'GET', url: '/api/status', headers: {} }, statusCamOff);
+  assert.equal(statusCamOff.json().open, false);
+  assert.equal(statusCamOff.json().reason, 'camera_off');
+
+  // Logout invalidates session
+  const logoutRes = mockRes();
+  await adminHandler(
+    {
+      method: 'POST',
+      url: '/api/admin/logout',
+      headers: { origin: env.SITE_ORIGIN, cookie: cookieHeader, 'x-admin-csrf': csrfToken },
+    },
+    logoutRes
+  );
+  assert.equal(logoutRes.statusCode, 200);
+
+  const afterLogout = mockRes();
+  await adminHandler({ method: 'GET', url: '/api/admin/settings', headers: { cookie: cookieHeader } }, afterLogout);
+  assert.equal(afterLogout.statusCode, 401);
 });
