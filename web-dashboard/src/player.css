@@ -1,0 +1,140 @@
+/* 재빵소 플레이어.
+   학교 Wi-Fi 안에서 쓰던 방문자 화면(booth/jaebbangso.py)의 플레이어를 옮긴 것이다.
+   가게 앞 화면의 다른 규칙과 섞이지 않게 모든 규칙을 .player-panel 아래에 둔다. */
+@keyframes jbp-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes jbp-pop { from { opacity: 0; transform: scale(.8); } to { opacity: 1; transform: none; } }
+@keyframes jbp-spin { to { transform: rotate(360deg); } }
+@keyframes jbp-wobble { 20% { transform: translateX(-4px); } 40% { transform: translateX(4px); } 60% { transform: translateX(-2px); } 80% { transform: translateX(2px); } }
+@keyframes jbp-cta { 50% { box-shadow: 0 10px 24px #3b8b6a40, 0 0 0 12px #3b8b6a14; } }
+
+.player-panel {
+  --p-ink: #27392f; --p-text: #5d6c62; --p-green: #3b8b6a; --p-ease: cubic-bezier(.2, .8, .2, 1);
+  --p-gothic: system-ui, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  padding: 18px 18px 14px; display: flex; flex-direction: column; gap: 12px;
+  background: #fffaf4; border: 1px solid #e9e7df; border-radius: 10px;
+  box-shadow: 0 12px 36px rgba(78, 68, 45, .06), 0 2px 6px rgba(78, 68, 45, .025);
+  font-family: var(--sign-font); font-synthesis: none; color: var(--p-ink);
+}
+.player-panel button { font: inherit; cursor: pointer; }
+.player-panel button:disabled { cursor: default; }
+.player-panel button:focus-visible { outline: 3px solid #45a17f; outline-offset: 3px; }
+.player-panel svg { flex: none; }
+.player-panel .emoji { display: inline-block; font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; font-style: normal; font-weight: 400; letter-spacing: 0; }
+
+.player {
+  position: relative; aspect-ratio: 16 / 9; min-height: 300px; max-height: max(300px, 58vh);
+  border: 1px solid #e2e9e2; border-radius: 8px; background: #eff2ee;
+  overflow: hidden; isolation: isolate;
+  transition: background-color .45s ease, border-color .45s ease;
+}
+.player.is-streaming { background: #17211f; border-color: #17211f; }
+.player:fullscreen { width: 100%; height: 100%; aspect-ratio: auto !important; max-height: none; background: #131b18; border: 0; border-radius: 0; }
+
+/* 화면 층. 일시 정지 중에는 새 사진을 받지 않고, 마지막 사진을 흐리게 보여 준다. */
+.player .live-layer { position: absolute; inset: 0; opacity: 0; visibility: hidden; transition: opacity .45s ease, filter .45s ease, transform .45s ease, visibility 0s .45s; }
+.player .live-layer img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.player.is-streaming .live-layer { opacity: 1; visibility: visible; transition: opacity .45s ease, filter .45s ease, transform .45s ease, visibility 0s; }
+.player.is-paused .live-layer { filter: blur(12px) saturate(.85); transform: scale(1.06); }
+
+.player .sample-badge, .player .fresh-badge {
+  display: block; margin: 0; position: absolute; top: 12px; z-index: 3; padding: 5px 9px; border-radius: 5px;
+  background: #0b1210b3; font-family: var(--p-gothic); font-size: 11px; font-weight: 700;
+}
+.player .sample-badge { right: 12px; color: #f3cfae; }
+.player .fresh-badge { left: 12px; color: #e8f3ec; font-variant-numeric: tabular-nums; }
+.player:not(.is-streaming) .fresh-badge, .player.is-paused .fresh-badge { display: none; }
+
+/* 일시 정지 표시 */
+.player .pause-veil { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: #17211f4d; color: #fff; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .35s ease, visibility 0s .35s; }
+.player .pause-veil i { width: 64px; height: 64px; display: grid; place-items: center; border-radius: 50%; background: #ffffff26; border: 1px solid #ffffff40; transform: scale(.8); transition: transform .45s var(--p-ease); }
+.player .pause-veil svg { width: 28px; height: 28px; }
+.player .pause-veil strong { font-size: 20px; font-weight: 400; letter-spacing: -.3px; }
+.player.is-paused .pause-veil { opacity: 1; visibility: visible; transition: opacity .35s ease, visibility 0s; }
+.player.is-paused .pause-veil i { transform: none; }
+
+/* 안내 층: 화면이 없을 때. 가운데 둥근 버튼이 곧 재생 버튼이다. */
+.player .stage { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; line-height: 1.4; transition: opacity .35s ease, transform .3s var(--p-ease), visibility 0s; }
+.player.is-streaming .stage { opacity: 0; visibility: hidden; transition: opacity .25s ease, visibility 0s .25s; }
+.player .stage.swap > * { animation: jbp-rise .42s var(--p-ease) both; }
+.player .stage.swap > :nth-child(2) { animation-delay: .05s; }
+.player .stage.swap > :nth-child(3) { animation-delay: .1s; }
+.player .stage.swap > :nth-child(4) { animation-delay: .15s; }
+.player .stage-action { width: 72px; height: 72px; display: grid; place-items: center; padding: 0; border: 1px solid transparent; border-radius: 50%; background: var(--p-green); color: #fff; box-shadow: 0 10px 24px #3b8b6a40; transition: transform .2s var(--p-ease), background-color .35s, color .35s, border-color .35s, box-shadow .35s; }
+.player .stage-action svg { width: 34px; height: 34px; }
+.player .stage-action:hover:not(:disabled) { transform: scale(1.06); }
+.player .stage-action:active:not(:disabled) { transform: scale(.95); }
+.player .stage[data-state="idle"] .stage-action { animation: jbp-cta 2.4s ease-in-out infinite; }
+.player .stage[data-tone="warn"] .stage-action { background: #fff0e3; border-color: #f3dcc6; color: #b0744f; box-shadow: none; }
+.player .stage[data-tone="off"] .stage-action { background: #eceeec; border-color: #dfe3df; color: #7b877f; box-shadow: none; }
+.player .stage[data-tone="bad"] .stage-action { background: #fdeeea; border-color: #f3d5cd; color: #b5604f; box-shadow: none; }
+.player .stage.swap[data-tone="bad"] .stage-action svg { animation: jbp-wobble .5s .2s ease both; }
+.player .stage-action b { font-size: 27px; font-weight: 400; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.player .stage strong { margin-bottom: 4px; font-size: 24px; font-weight: 400; letter-spacing: -.2px; color: var(--p-ink); }
+.player .stage > span { font-size: 17px; letter-spacing: 0; color: #3b6753; transition: color .35s; }
+.player .stage > small { max-width: 320px; font-family: var(--p-gothic); font-size: 13px; line-height: 1.55; color: var(--p-text); }
+.player .stage[data-tone="warn"] > span { color: #8f5c3e; }
+.player .stage[data-tone="off"] > span { color: #56635a; }
+.player .stage[data-tone="bad"] > span { color: #99493a; }
+.player .spinner { animation: jbp-spin .9s linear infinite; }
+
+/* 화면을 누르면 재생/일시 정지 (보는 중·일시 정지 중에만) */
+.player .surface { display: none; position: absolute; inset: 0; z-index: 2; padding: 0; border: 0; background: transparent; }
+.player.is-streaming .surface { display: block; }
+.player .surface:focus-visible { outline-offset: -5px; }
+.player.is-streaming:not(.is-paused):not(.show-controls) .surface { cursor: none; }
+
+/* 조작 버튼: 반투명 회색 알약 모양 */
+.player .ctl {
+  height: 44px; min-width: 44px; padding: 0 15px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  border: 0; border-radius: 22px; background: #27392fa8; color: #fff;
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  transition: transform .18s var(--p-ease), background-color .25s, opacity .3s;
+}
+.player button.ctl { width: 44px; padding: 0; border-radius: 50%; }
+.player button.ctl:hover:not(:disabled) { background: #27392fd9; transform: scale(1.06); }
+.player button.ctl:active:not(:disabled) { transform: scale(.93); }
+.player button.ctl:disabled { opacity: .45; }
+.player .ctl svg { width: 21px; height: 21px; }
+.player .ctl.swap svg { animation: jbp-pop .25s var(--p-ease) both; }
+
+/* 하단 바: 처음에는 없다. 한 번 재생한 뒤부터, 커서를 움직이거나 화면을 눌렀을 때 3초 동안만 보인다.
+   일시 정지 중에는 계속 보인다. */
+.player .controls { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; display: flex; flex-flow: column nowrap; align-items: stretch; gap: 9px; margin: 0; padding: 28px 10px 10px; pointer-events: none; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .3s ease, transform .3s var(--p-ease), visibility 0s .3s, background-color .4s; }
+.player:not(.has-started) .controls { display: none; }
+.player.show-controls .controls, .player.is-paused .controls { opacity: 1; visibility: visible; transform: none; transition: opacity .3s ease, transform .3s var(--p-ease), visibility 0s, background-color .4s; }
+.player .controls:has(:focus-visible) { opacity: 1; visibility: visible; transform: none; }
+@media (hover: hover) { .player .controls:hover { opacity: 1; visibility: visible; transform: none; } }
+.player.show-controls:not(.is-streaming) .stage { transform: translateY(-22px); }
+.player .controls > * { pointer-events: auto; }
+.player.is-streaming .controls { background: linear-gradient(transparent, #0b12108c); }
+/* 남은 시간 막대: 처음에 가득 차 있고, 시간이 간 만큼 오른쪽 끝에서부터 줄어든다. */
+.player .track { position: relative; height: 6px; border-radius: 3px; background: #7d898399; overflow: hidden; }
+.player .track i { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; border-radius: 3px; background: var(--p-green); transition: width .3s linear, opacity .3s ease; }
+.player .track.is-off i { opacity: 0; }
+.player .controls-row { display: flex; align-items: center; gap: 8px; }
+.player .controls-row .spacer { display: block; flex: 1; }
+
+.player-panel .daily { margin: 0; padding: 0 2px; font-size: 14px; color: var(--p-text); text-align: right; }
+.player-panel .daily b { color: var(--p-ink); font-weight: 400; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 600px) {
+  .player-panel { padding: 10px 10px 12px; gap: 10px; }
+  .player { min-height: 250px; }
+  .player .stage { padding: 14px; gap: 9px; }
+  .player .stage-action { width: 58px; height: 58px; }
+  .player .stage-action svg { width: 28px; height: 28px; }
+  .player .stage-action b { font-size: 22px; }
+  .player .stage strong { font-size: 19px; }
+  .player .stage > span { font-size: 15px; }
+  .player .stage > small { font-size: 12px; }
+  .player .pause-veil i { width: 54px; height: 54px; }
+  .player .pause-veil strong { font-size: 18px; }
+  .player .sample-badge, .player .fresh-badge { top: 8px; font-size: 10px; }
+  .player .sample-badge { right: 8px; }
+  .player .fresh-badge { left: 8px; }
+  .player .controls { padding: 24px 8px 8px; gap: 8px; }
+  .player .ctl { font-size: 12px; padding: 0 13px; }
+  .player-panel .daily { font-size: 12px; }
+}

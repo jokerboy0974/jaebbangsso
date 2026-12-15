@@ -1,52 +1,13 @@
+/* 재빵소 가게 앞 화면.
+   플레이어는 학교 Wi-Fi 안에서 쓰던 방문자 화면(booth/jaebbangso.py)의 것을 옮겼다.
+   화면 사진 주소는 같은 사이트의 정해진 경로(/api/frame)뿐이다. 주소를 입력하거나 저장하는 곳이 없다.
+   브라우저 저장소에 아무것도 남기지 않는다. */
 const $ = (selector) => document.querySelector(selector);
-const glass = $('#glass'), pauseButton = $('#pauseBtn'), image = $('#liveImg');
-const freshnessBadge = $('#freshnessBadge'), sampleBadge = $('#sampleBadge');
 const stockCard = $('#stockCard'), vendingMap = $('#vendingMap');
 const cameraSection = $('#cameraSection'), toggleCameraBtn = $('#toggleCameraBtn');
-
-let state = 'idle';
-let watchExpiresAt = 0;
-let pollIntervalMs = 2000;
-let lastLoadedSeq = 0;
-let lastCapturedAt = null;
-let lastServerAgeBase = null;
-let pollTimer = null;
-let tickTimer = null;
-let swingTimer = null;
-let autoPaused = false;
-let inFlightFrame = false;
-
-const signs = {
-  idle: ['개업 준비중', '현황 확인 전'],
-  connecting: ['준비중', '창문 여는 중'],
-  live: ['영업중', '지금 보고 있어요'],
-  paused: ['잠시 외출', '화면 갱신을 멈췄어요'],
-  ended: ['시청 종료', '잠시 쉬어 가요'],
-  closed: ['영업 종료', '운영 시간이 아니에요'],
-  error: ['잠깐 쉬어요', '카메라 연결 확인 중'],
-};
-
-const shades = {
-  idle: ['창문을 열어 확인해 보세요', '아래 버튼을 누르면 1분 동안 자판기 안쪽 화면을 실시간으로 볼 수 있어요.', '창문 열어보기', 'watch'],
-  paused: ['잠시 외출 중이에요', '데이터를 아끼려고 화면 갱신을 잠깐 멈춰 뒀어요.', '다시 보기', 'watch'],
-  ended: ['1분 시청이 끝났어요', '다른 친구들도 볼 수 있게 30초 쉬었다가 다시 열어 주세요.', '다시 열어보기', 'watch'],
-  closed: ['지금은 운영 시간이 아니에요', '평일 08:00 ~ 17:00에 자판기 창문이 열려요.', '상태 새로고침', 'status'],
-  error: ['카메라 연결이 잠깐 끊겼어요', '자판기 앞 라즈베리 파이가 다시 연결되면 바로 보여 드릴게요.', '다시 확인하기', 'watch'],
-};
-
-const pauseIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
-const playIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 5v14l11-7Z"/></svg>';
-
-function notice(message = '') {
-  const el = $('#connectionNotice');
-  el.textContent = message;
-  el.hidden = !message;
-}
-
-function clearTimers() {
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-  if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
-}
+const player = $('#player'), image = $('#liveImg');
+const sampleBadge = $('#sampleBadge'), freshBadge = $('#freshBadge');
+const offlinePreview = location.protocol === 'file:';
 
 function formatAge(capturedAt, baseAge) {
   if (Number.isFinite(baseAge)) return baseAge <= 3 ? '방금 확인' : `${baseAge}초 전 확인`;
@@ -81,16 +42,6 @@ function renderVendingMap(inventory) {
     vendingMap.appendChild(rowEl);
   }
   vendingMap.hidden = false;
-}
-
-function closedShadeFor(status) {
-  if (status?.reason === 'camera_off') {
-    return ['카메라가 꺼져 있어요', '관리자가 카메라를 잠시 꺼 두었어요. 운영 재개 후 다시 볼 수 있어요.', '상태 새로고침', 'status'];
-  }
-  if (status?.reason === 'closed_date') {
-    return ['오늘은 휴교일이에요', '휴교일에는 자판기 창문이 열리지 않아요. 다음 등교일에 다시 확인해 주세요.', '상태 새로고침', 'status'];
-  }
-  return null;
 }
 
 function renderInventory(status) {
@@ -148,290 +99,559 @@ function renderInventory(status) {
   }
 }
 
-function updateFreshnessBadge() {
-  if (state !== 'live') {
-    freshnessBadge.hidden = true;
-    return;
-  }
-  const remain = Math.max(0, Math.ceil((watchExpiresAt - Date.now()) / 1000));
-  const ageText = formatAge(lastCapturedAt, lastServerAgeBase);
-  freshnessBadge.textContent = `${ageText} · 남은 시간 ${remain}초`;
-  freshnessBadge.hidden = false;
-  $('#signSub').textContent = `${ageText} · ${remain}초 남음`;
+// ── 플레이어 ──
+const line = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+const ICONS = {
+  play: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></svg>',
+  retry: line('<path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/>'),
+  spin: '<svg class="spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9" /></svg>',
+  clock: line('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>'),
+  cameraOff: line('<rect x="3" y="6.5" width="13" height="11.5" rx="2.5"/><path d="m16 10 5-3v10.5l-5-3M4 4l16 16"/>'),
+  expand: line('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
+  shrink: line('<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>'),
+};
+
+// act: 가운데 버튼과 왼쪽 아래 버튼이 하는 일. 없으면 누를 수 없다.
+const VIEWS = {
+  idle:       { tone: 'ok',   icon: 'play',      act: 'start', title: '실시간 재빵소 확인하기', titleEmoji: '👀', text: '실시간 시청 시작' },
+  connecting: { tone: 'ok',   icon: 'spin',                    text: '연결 중', emoji: '📡' },
+  live:       {               icon: 'pause',     act: 'pause' },
+  paused:     {               icon: 'play',      act: 'resume' },
+  ended:      { tone: 'warn', icon: 'count',                   text: '시청 시간 종료', emoji: '⏰' },
+  daily:      { tone: 'off',  icon: 'clock',                   text: '시청 제한 한도 도달', emoji: '🌙' },
+  camera_off: { tone: 'off',  icon: 'cameraOff',               text: '카메라 꺼짐', emoji: '😴' },
+  closed:     { tone: 'off',  icon: 'clock',                   text: '운영 시간 아님', emoji: '🌙' },
+  holiday:    { tone: 'off',  icon: 'clock',                   text: '오늘은 쉬는 날', emoji: '🏖️' },
+  offline:    { tone: 'bad',  icon: 'retry',     act: 'start', text: '카메라 연결 끊김', emoji: '🔌' },
+  error:      { tone: 'bad',  icon: 'retry',     act: 'start', text: '서비스 오류', emoji: '🛠️' },
+};
+const LABELS = { start: '실시간 시청 시작', pause: '일시 정지', resume: '다시 보기' };
+// 문구 뒤에 꾸밈 이모티콘을 붙인다. 문구와 이모티콘은 모두 이 파일에 적힌 고정 값이다.
+const decorate = (text, emoji) => (emoji ? `${text} <span class="emoji" aria-hidden="true">${emoji}</span>` : text);
+
+// 간판: 플레이어 상태에 맞춰 바뀐다.
+const SIGNS = {
+  idle: ['개업 준비중', '현황 확인 전'],
+  connecting: ['준비중', '창문 여는 중'],
+  live: ['영업중', '지금 보고 있어요'],
+  paused: ['잠시 외출', '화면 갱신을 멈췄어요'],
+  ended: ['시청 종료', '잠시 쉬어 가요'],
+  daily: ['시청 종료', '오늘 시간을 다 썼어요'],
+  camera_off: ['영업 종료', '카메라가 꺼져 있어요'],
+  closed: ['영업 종료', '운영 시간이 아니에요'],
+  holiday: ['영업 종료', '오늘은 쉬는 날이에요'],
+  offline: ['잠깐 쉬어요', '카메라 연결 확인 중'],
+  error: ['잠깐 쉬어요', '카메라 연결 확인 중'],
+};
+
+let limits = { watchSeconds: 60, cooldownSeconds: 30, dailySeconds: 300 };
+let pollIntervalMs = 2000;
+let view = 'connecting';      // 처음에는 서버에 상태를 묻는 중
+let known = false;            // 상태 응답을 한 번이라도 받았는가
+let ticket = null;            // { granted, endsAt, cooldown } 시청권. endsAt 은 이 화면의 시계(performance.now) 기준
+let cooldownEndsAt = 0;       // 다시 볼 수 있게 되는 때
+let dailyAfter = null;        // 지금 시청권을 다 쓴 뒤 오늘 남는 초. 한 번도 재생하지 않았으면 모른다(null)
+let seen = null;              // { age, at } 카메라가 마지막으로 확인된 때
+let detail = '';              // 안내 문구 아래에 덧붙이는 한 줄
+let generation = 0;           // 화면 받기 번호. 바뀌면 이전 응답은 버린다
+let busy = false, opening = false, pending = false, statusBusy = false;
+let pollTimer = 0, connectTimer = 0, pollingFor = -1;
+let statusFails = 0, pollFails = 0;
+let loadedSeq = 0, wantSeq = 0;
+// started: 이 화면에서 한 번이라도 재생했는가. 그 전에는 하단 바가 없다.
+let started = false, hideTimer = 0, swingTimer = 0, lastPointer = '', tapWasVisible = false;
+let shownView = null, shownIcon = null, shownFull = null, shownDetail = null, shownSign = null;
+const HIDE_AFTER = 3000;
+const CONNECT_TIMEOUT = 8000;
+const IDLE_REFRESH = 10000;
+
+const now = () => performance.now();
+const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+const words = (seconds) => {
+  const minutes = Math.floor(seconds / 60), rest = seconds % 60;
+  if (!minutes) return `${rest}초`;
+  return rest ? `${minutes}분 ${rest}초` : `${minutes}분`;
+};
+const short = (seconds) => (seconds < 120 ? `${seconds}초` : words(seconds));   // 60초, 30초는 초로 적는다
+const hhmm = (ms) => new Date(ms).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+// 시청권은 받은 때부터 서버 시계로 흐른다. 일시 정지해도 멈추지 않는다.
+const remainingNow = () => (ticket ? Math.max(0, (ticket.endsAt - now()) / 1000) : 0);
+const cooldownNow = () => (ticket ? 0 : Math.max(0, (cooldownEndsAt - now()) / 1000));
+const dailyNow = () => (dailyAfter === null ? null : Math.max(0, dailyAfter + remainingNow()));
+const dailyUsedUp = () => dailyAfter !== null && dailyAfter < limits.watchSeconds;
+const validSeq = (seq) => Number.isSafeInteger(seq) && seq > 0;
+
+function replay(element, name = 'swap') {
+  element.classList.remove(name);
+  void element.offsetWidth;
+  element.classList.add(name);
 }
 
-function setState(next, customShade = null) {
-  const changed = state !== next;
-  state = next;
-  glass.dataset.state = next === 'ended' || next === 'closed' ? 'idle' : next;
-  const [title, sub] = signs[next] || signs.idle;
+// ── 하단 바 ──
+function wake() {
+  if (!started) return;
+  player.classList.add('show-controls');
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(sleep, HIDE_AFTER);
+}
+function sleep() {
+  clearTimeout(hideTimer);
+  player.classList.remove('show-controls');
+}
+
+// ── 화면 그리기 ──
+function renderSign() {
+  let [title, sub] = SIGNS[view] || SIGNS.idle;
+  if (view === 'live') sub = `${formatAge(null, seenAge())} · ${Math.ceil(remainingNow())}초 남음`;
+  const key = `${title}|${sub}`;
+  if (shownSign === key) return;
+  shownSign = key;
   $('#signTitle').textContent = title;
   $('#signSub').textContent = sub;
+}
+
+function seenAge() {
+  return seen ? Math.max(0, Math.floor(seen.age + (now() - seen.at) / 1000)) : NaN;
+}
+
+function render() {
+  const info = VIEWS[view];
+  const changed = shownView !== view;
+  const onVideo = view === 'live' || view === 'paused';
+  player.dataset.state = view;
+  player.classList.toggle('is-streaming', onVideo);
+  player.classList.toggle('is-paused', view === 'paused');
+  player.classList.toggle('has-started', started);
+  $('#pauseVeil').setAttribute('aria-hidden', String(view !== 'paused'));
+  $('#surface').setAttribute('aria-label', LABELS[info.act] || '');
+
+  if (!onVideo && changed) {
+    const stage = $('#stage'), action = $('#stageAction');
+    stage.dataset.tone = info.tone;
+    stage.dataset.state = view;
+    action.innerHTML = info.icon === 'count' ? '<b></b>' : ICONS[info.icon];
+    action.disabled = !info.act;
+    if (info.act) {
+      action.removeAttribute('aria-hidden');
+      action.setAttribute('aria-label', info.icon === 'retry' ? '다시 시도' : LABELS[info.act]);
+    } else {
+      action.setAttribute('aria-hidden', 'true');
+      action.removeAttribute('aria-label');
+    }
+    const title = $('#stageTitle');
+    title.innerHTML = decorate(info.title || '', info.titleEmoji);
+    title.hidden = !info.title;
+    $('#stageText').innerHTML = decorate(info.text, info.emoji);
+    replay(stage);
+  }
+  // 끝·대기에서는 다시 볼 수 있을 때까지 남은 초를 둥근 표시 안에 센다.
+  if (view === 'ended') $('#stageAction').firstElementChild.textContent = Math.ceil(cooldownNow());
+  // 안내 문구 아래 한 줄. 서버가 준 값은 글자로만 넣는다.
+  const shownLine = onVideo ? '' : detail;
+  if (shownDetail !== shownLine) {
+    $('#stageDetail').textContent = shownLine;
+    $('#stageDetail').hidden = !shownLine;
+    shownDetail = shownLine;
+  }
 
   if (changed) {
     const board = $('#signBoard');
-    board.classList.remove('swing');
-    void board.offsetWidth;
-    board.classList.add('swing');
+    replay(board, 'swing');
     clearTimeout(swingTimer);
     swingTimer = setTimeout(() => board.classList.remove('swing'), 850);
   }
+  renderSign();
 
-  const shade = customShade || shades[next];
-  if (shade) {
-    $('#shadeTitle').textContent = shade[0];
-    $('#shadeText').textContent = shade[1];
-    $('#shadeBtn').textContent = shade[2];
-    $('#shadeBtn').dataset.action = shade[3];
-    $('#shadeBtn').disabled = false;
+  // 왼쪽 아래 버튼: 재생 / 일시 정지 / 다시 시도
+  const main = $('#mainBtn');
+  const icon = pending ? 'spin' : ['play', 'pause', 'retry', 'spin'].includes(info.icon) ? info.icon : 'play';
+  if (shownIcon !== icon) {
+    main.innerHTML = ICONS[icon];
+    if (shownIcon !== null) replay(main);
+    shownIcon = icon;
+  }
+  main.setAttribute('aria-label', info.act ? (info.icon === 'retry' ? '다시 시도' : LABELS[info.act]) : LABELS.start);
+  main.disabled = !info.act || pending;
+
+  // 시간 표시와 남은 시간 막대. 막대는 오른쪽 끝에서부터 줄어든다.
+  const noTimer = !known || !['idle', 'connecting', 'live', 'paused', 'ended'].includes(view);
+  const span = ticket ? ticket.granted : limits.watchSeconds;
+  const left = view === 'ended' ? 0 : ticket ? remainingNow() : span;
+  const pill = $('#timePill');
+  pill.hidden = noTimer;
+  pill.textContent = view === 'ended' ? `${clock(Math.ceil(cooldownNow()))} 후 다시 보기` : `${clock(Math.ceil(left))} / ${clock(Math.ceil(span))}`;
+  const track = $('#track');
+  track.classList.toggle('is-off', noTimer);
+  $('#trackFill').style.width = `${span ? Math.min(100, (left / span) * 100) : 0}%`;
+  track.setAttribute('aria-valuemax', String(Math.ceil(span)));
+  track.setAttribute('aria-valuenow', String(Math.ceil(left)));
+  track.setAttribute('aria-valuetext', `${words(Math.ceil(left))} 남음, 전체 ${words(Math.ceil(span))}`);
+
+  // 크게 보기
+  const full = Boolean(document.fullscreenElement);
+  const fullscreen = $('#fullscreenBtn');
+  fullscreen.hidden = !player.requestFullscreen;
+  fullscreen.disabled = !onVideo && !full;
+  if (shownFull !== full) {
+    fullscreen.innerHTML = full ? ICONS.shrink : ICONS.expand;
+    fullscreen.setAttribute('aria-label', full ? '작게 보기' : '크게 보기');
+    shownFull = full;
   }
 
-  if (next === 'live') {
-    pauseButton.disabled = false;
-    pauseButton.innerHTML = `${pauseIcon}잠깐 멈추기`;
-  } else {
-    pauseButton.disabled = next !== 'paused';
-    pauseButton.innerHTML = `${playIcon}다시 보기`;
-    freshnessBadge.hidden = true;
-    if (next !== 'connecting') sampleBadge.hidden = true;
-  }
+  // 사진이 언제 것인지: 변화가 있을 때만 새 사진이 오므로, 카메라가 마지막으로 확인된 때를 적는다.
+  const fresh = view === 'live' && seen ? formatAge(null, seenAge()) : '';
+  if (freshBadge.textContent !== fresh) freshBadge.textContent = fresh;
+  freshBadge.hidden = !fresh;
+
+  const today = dailyNow();
+  $('#dailyLabel').textContent = today === null ? `한 번에 ${short(limits.watchSeconds)} · 하루 ${words(limits.dailySeconds)}까지` : '오늘 남은 시간';
+  $('#statDaily').textContent = today === null ? '' : words(Math.ceil(today));
+  shownView = view;
+}
+function setView(next, note = '') { view = next; detail = note; render(); }
+
+// ── 서버와 주고받기 ──
+async function api(path, options) {
+  const response = await fetch(path, Object.assign({ cache: 'no-store', credentials: 'same-origin' }, options));
+  let data = null;
+  try { data = await response.json(); } catch {}
+  return { ok: response.ok, data };
+}
+const askWatch = () => api('/api/watch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+
+// 서버가 닫혀 있다고 하면 그 까닭에 맞는 화면 이름을, 열려 있으면 '' 를 돌려준다.
+function closedView(reason) {
+  if (reason === 'camera_off') return 'camera_off';
+  if (reason === 'closed_date') return 'holiday';
+  return 'closed';
+}
+function closedLine(next, policy) {
+  if (next === 'camera_off') return '관리자가 카메라를 잠시 꺼 두었어요.';
+  if (next === 'holiday') return '다음 등교일에 다시 열려요.';
+  const opens = (policy && policy.opens) || '08:00', closes = (policy && policy.closes) || '17:00';
+  return `운영 시간 ${opens} ~ ${closes}`;
+}
+function offlineLine(status) {
+  const last = status && (status.lastSeenAt || status.capturedAt);
+  return last ? `마지막 확인 ${hhmm(last)} · 카메라가 다시 연결되면 볼 수 있어요.` : '카메라가 연결되면 바로 볼 수 있어요.';
 }
 
-function preloadFrame(seq) {
-  if (!seq || seq === lastLoadedSeq || inFlightFrame) return;
-  inFlightFrame = true;
-  const buffer = new Image();
-  buffer.decoding = 'async';
-  buffer.onload = () => {
-    inFlightFrame = false;
-    if (state !== 'live' && state !== 'connecting') return;
-    image.src = buffer.src;
-    lastLoadedSeq = seq;
-    setState('live');
-    updateFreshnessBadge();
+// 상태 응답에서 화면과 상관없이 늘 받아 두는 것들.
+function noteStatus(status) {
+  known = true;
+  const policy = status.policy || {};
+  const pick = (value, fallback) => (Number.isFinite(value) && value > 0 ? value : fallback);
+  limits = {
+    watchSeconds: pick(policy.watchSeconds, limits.watchSeconds),
+    cooldownSeconds: pick(policy.cooldownSeconds, limits.cooldownSeconds),
+    dailySeconds: pick(policy.dailySeconds, limits.dailySeconds),
   };
-  buffer.onerror = () => {
-    inFlightFrame = false;
-    if (state === 'connecting') {
-      stopWatching('error', [
-        '화면 이미지를 불러오지 못했어요',
-        '잠시 뒤에 다시 열어 보기를 눌러 주세요.',
-        '다시 확인하기',
-        'watch',
-      ]);
-    }
-  };
-  buffer.src = `/api/frame?v=${encodeURIComponent(seq)}`;
+  pollIntervalMs = Math.min(10000, Math.max(1000, pick(policy.pollIntervalMs, pollIntervalMs)));
+  seen = Number.isFinite(status.ageSeconds) ? { age: status.ageSeconds, at: now() } : null;
+  sampleBadge.hidden = !status.sample;
+  renderInventory(status);
 }
 
-async function fetchStatus() {
-  const response = await fetch('/api/status', { cache: 'no-store' });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return response.json();
-}
-
-function stopWatching(nextState = 'paused', customShade = null, automatic = false) {
-  clearTimers();
-  autoPaused = automatic;
-  setState(nextState, customShade);
-}
-
-async function pollStatus() {
-  if (watchExpiresAt && Date.now() >= watchExpiresAt) {
-    stopWatching('ended');
-    notice('1분 시청이 끝나 화면을 닫았어요. 30초 뒤에 다시 볼 수 있어요.');
-    return;
-  }
-
-  try {
-    const status = await fetchStatus();
-    renderInventory(status);
-    if (!status.open) {
-      stopWatching('closed', closedShadeFor(status));
-      return;
-    }
-    sampleBadge.hidden = !status.sample;
-    lastCapturedAt = status.capturedAt || null;
-    lastServerAgeBase = Number.isFinite(status.ageSeconds) ? status.ageSeconds : null;
-
-    if (status.stale || !status.hasFrame) {
-      const lastTime = status.capturedAt
-        ? new Date(status.capturedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })
-        : '기록 없음';
-      stopWatching('error', [
-        '카메라 연결이 끊겼어요',
-        `자판기 앞 파이 응답이 없어요. (마지막 확인: ${lastTime})`,
-        '다시 확인하기',
-        'watch',
-      ]);
-      return;
-    }
-
-    if (status.frameSeq && status.frameSeq !== lastLoadedSeq) {
-      preloadFrame(status.frameSeq);
-    } else if (state === 'live') {
-      updateFreshnessBadge();
-    }
-  } catch {
-    notice('서버 상태를 확인하지 못했어요. 잠시 후 다시 시도합니다.');
-  }
-}
-
-async function startWatch() {
-  if (location.protocol === 'file:') {
-    notice('오프라인 미리보기 파일에서는 서버에 연결할 수 없어요. 배포된 사이트에서 이용해 주세요.');
-    return;
-  }
-  notice('');
-  autoPaused = false;
-  setState('connecting');
-  $('#dimText').textContent = '시청권을 확인하고 창문을 여는 중…';
-
-  try {
-    const response = await fetch('/api/watch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-      credentials: 'same-origin',
-    });
-    const data = await response.json().catch(() => ({}));
-
-    if (!response.ok) {
-      if (response.status === 429) {
-        if (data.reason === 'cooldown') {
-          stopWatching('ended', [
-            '잠시 쉬어 가는 시간이에요',
-            data.message || '잠시 뒤에 다시 열어 볼 수 있어요.',
-            '다시 열어보기',
-            'watch',
-          ]);
-        } else {
-          stopWatching('ended', [
-            '오늘 이용 시간을 모두 썼어요',
-            data.message || '내일 다시 자판기를 확인해 주세요.',
-            '상태 확인',
-            'status',
-          ]);
-        }
-        return;
-      }
-      if (response.status === 403) {
-        stopWatching('closed', [
-          data.reason === 'camera_off' ? '카메라가 꺼져 있어요' : '지금은 운영 시간이 아니에요',
-          data.message || '운영 시간에 다시 이용해 주세요.',
-          '상태 새로고침',
-          'status',
-        ]);
-        return;
-      }
-      throw new Error(data.message || '시청 시작 실패');
-    }
-
-    watchExpiresAt = data.expiresAt || Date.now() + 60000;
-    pollIntervalMs = data.pollIntervalMs || 2000;
-    lastLoadedSeq = 0;
-
-    await pollStatus();
-    if (state === 'connecting' || state === 'live') {
-      clearTimers();
-      pollTimer = setInterval(pollStatus, pollIntervalMs);
-      tickTimer = setInterval(() => {
-        if (watchExpiresAt && Date.now() >= watchExpiresAt) {
-          pollStatus();
-        } else if (state === 'live') {
-          if (Number.isFinite(lastServerAgeBase)) lastServerAgeBase += 1;
-          updateFreshnessBadge();
-        }
-      }, 1000);
-    }
-  } catch {
-    stopWatching('error');
-  }
-}
-
-async function initStatus() {
-  if (location.protocol === 'file:') {
-    stockCard.dataset.status = 'stale';
-    $('#stockPill').textContent = '미리보기 모드';
-    $('#stockHeadline').textContent = '배포된 사이트에서 현황을 볼 수 있어요';
-    $('#stockMeta').textContent = '로컬 HTML 파일에서는 서버 현황을 불러오지 못합니다.';
-    setState('idle');
-    return;
-  }
-  try {
-    const status = await fetchStatus();
-    pollIntervalMs = status.policy?.pollIntervalMs || 2000;
-    renderInventory(status);
-    if (!status.open) {
-      setState('closed', closedShadeFor(status));
-    } else if (status.stale && status.hasFrame) {
-      setState('error');
-    } else {
-      setState('idle');
-    }
-  } catch {
+async function refreshStatus() {
+  if (statusBusy || offlinePreview) return;
+  statusBusy = true;
+  let result = null;
+  try { result = await api('/api/status'); } catch {}
+  statusBusy = false;
+  if (result && result.ok && result.data) { statusFails = 0; applyStatus(result.data); return; }
+  statusFails += 1;
+  if (!known) {
     stockCard.dataset.status = 'stale';
     $('#stockPill').textContent = '연결 대기';
     $('#stockHeadline').textContent = '서버 상태를 아직 불러오지 못했어요';
     $('#stockMeta').textContent = '잠시 뒤 [현황 새로고침]을 눌러 다시 확인해 보세요.';
-    setState('idle');
   }
+  // 화면을 보는 중에는 따로 상태를 확인하고 있으므로 여기서는 화면을 바꾸지 않는다.
+  if ((statusFails >= 2 || !known) && !opening && !busy && view !== 'live' && view !== 'paused') setView('error', '잠시 뒤에 다시 시도해 주세요.');
+}
+
+function applyStatus(status) {
+  noteStatus(status);
+  if (view === 'live' || view === 'paused' || opening || busy) { render(); return; }
+  if (!status.open) { const next = closedView(status.reason); setView(next, closedLine(next, status.policy)); return; }
+  if (cooldownNow() > 0) { setView('ended'); return; }
+  if (!ticket && dailyUsedUp()) { setView('daily', '내일 다시 볼 수 있어요.'); return; }
+  if (!status.hasFrame || status.stale) { setView('offline', offlineLine(status)); return; }
+  setView('idle');
+}
+
+function refuse(result) {
+  const data = result && result.data;
+  const reason = data && data.reason;
+  leaveFullscreen();
+  if (reason === 'cooldown') {
+    dropTicket();
+    cooldownEndsAt = now() + (Number(data.retryAfterSeconds) || limits.cooldownSeconds) * 1000;
+    dropImage();
+    setView('ended');
+  } else if (reason === 'daily_limit') {
+    dropTicket();
+    dailyAfter = 0;
+    dropImage();
+    setView('daily', '내일 다시 볼 수 있어요.');
+  } else if (reason === 'camera_off' || reason === 'closed_date' || reason === 'closed_hours') {
+    const next = closedView(reason);
+    dropImage();
+    setView(next, closedLine(next, null));
+    refreshStatus();
+  } else {
+    dropImage();
+    setView('error', '잠시 뒤에 다시 시도해 주세요.');
+  }
+}
+
+function acceptTicket(data) {
+  const remaining = Number.isFinite(data.remainingSeconds) && data.remainingSeconds > 0 ? data.remainingSeconds : limits.watchSeconds;
+  const cooldown = Number.isFinite(data.cooldownSeconds) && data.cooldownSeconds >= 0 ? data.cooldownSeconds : limits.cooldownSeconds;
+  ticket = { granted: Math.max(limits.watchSeconds, remaining), endsAt: now() + remaining * 1000, cooldown };
+  dailyAfter = Number.isFinite(data.remainingDailySeconds) ? Math.max(0, data.remainingDailySeconds) : null;
+  if (Number.isFinite(data.pollIntervalMs)) pollIntervalMs = Math.min(10000, Math.max(1000, data.pollIntervalMs));
+}
+function dropTicket() { ticket = null; }
+
+// ── 화면 받기 ──
+async function start() {
+  if (busy || opening) return;
+  if (offlinePreview) { setView('error', '배포된 사이트에서 이용해 주세요.'); return; }
+  const resuming = view === 'paused';
+  busy = true;
+  if (resuming) { pending = true; render(); } else setView('connecting');
+  let result = null;
+  try { result = await askWatch(); } catch {}
+  busy = false;
+  const granted = Boolean(result && result.ok && result.data);
+  if (granted) acceptTicket(result.data);
+  if (document.hidden || cameraSection.hidden) {   // 기다리는 사이 화면을 떠났으면 열지 않는다
+    pending = false;
+    if (resuming) render(); else setView('idle');
+    return;
+  }
+  if (granted) { openFrames(); return; }
+  pending = false;
+  refuse(result);
+}
+
+function openFrames() {
+  opening = true;
+  pollFails = 0;
+  const mine = ++generation;
+  wantSeq = 0;
+  clearInterval(pollTimer);
+  clearTimeout(connectTimer);
+  connectTimer = setTimeout(() => { if (mine === generation && opening) framesFailed(); }, CONNECT_TIMEOUT);
+  pollTimer = setInterval(poll, pollIntervalMs);
+  poll();
+}
+
+function goLive() {
+  opening = false;
+  pending = false;
+  clearTimeout(connectTimer);
+  started = true;
+  setView('live');
+  wake();
+}
+
+// 새 화면 받기를 멈춘다. 이미 떠 있는 사진은 그대로 둔다.
+function closeFrames() {
+  generation += 1;
+  opening = false;
+  pending = false;
+  wantSeq = 0;
+  clearTimeout(connectTimer);
+  clearInterval(pollTimer);
+}
+
+// 떠 있던 사진을 지운다. 일시 정지가 아닌 까닭으로 닫힐 때 쓴다.
+function dropImage() {
+  image.removeAttribute('src');
+  loadedSeq = 0;
+}
+
+// 사진은 먼저 따로 받아 두고, 다 받으면 화면의 것과 바꾼다. 주소는 서버가 준 번호만 붙인 고정 경로다.
+function loadFrame(seq, mine) {
+  if (!validSeq(seq) || seq === wantSeq) return;
+  wantSeq = seq;
+  const buffer = new Image();
+  buffer.decoding = 'async';
+  buffer.onload = () => {
+    if (mine !== generation || seq !== wantSeq) return;
+    wantSeq = 0;
+    image.src = buffer.src;
+    loadedSeq = seq;
+    if (opening) goLive();
+  };
+  buffer.onerror = () => {
+    if (mine !== generation || seq !== wantSeq) return;
+    wantSeq = 0;
+    if (opening) framesFailed();
+  };
+  buffer.src = `/api/frame?v=${encodeURIComponent(seq)}`;
+}
+
+// 화면이 열리지 않았다. 까닭(카메라 꺼짐, 연결 끊김 등)을 서버에 물어본다.
+async function framesFailed() {
+  const resuming = view === 'paused';
+  closeFrames();
+  if (resuming) { render(); return; }        // 멈춘 화면으로 두고, 다시 보기를 누르면 이어진다
+  leaveFullscreen();
+  busy = true;
+  let result = null;
+  try { result = await api('/api/status'); } catch {}
+  busy = false;
+  const status = result && result.ok && result.data;
+  if (status) noteStatus(status);
+  if (status && !status.open) { const next = closedView(status.reason); setView(next, closedLine(next, status.policy)); }
+  else if (status && (!status.hasFrame || status.stale)) setView('offline', offlineLine(status));
+  else setView('error', '화면을 불러오지 못했어요. 잠시 뒤에 다시 시도해 주세요.');
+}
+
+function pause() {
+  if (view !== 'live') return;
+  closeFrames();
+  setView('paused');
+}
+
+function leaveFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+
+// 보는 동안 정해진 간격으로: 새 사진이 있는지, 카메라가 꺼지거나 끊기지 않았는지 확인한다.
+async function poll() {
+  if (!(view === 'live' || opening) || pollingFor === generation) return;
+  const mine = generation;
+  pollingFor = mine;
+  let result = null;
+  try { result = await api('/api/status'); } catch {}
+  if (pollingFor === mine) pollingFor = -1;
+  if (mine !== generation) return;
+  if (!result || !result.ok || !result.data) {
+    if (++pollFails >= 3) { closeFrames(); leaveFullscreen(); dropImage(); setView('error', '잠시 뒤에 다시 시도해 주세요.'); }
+    return;
+  }
+  pollFails = 0;
+  const status = result.data;
+  noteStatus(status);
+  if (!status.open) {
+    const next = closedView(status.reason);
+    closeFrames(); leaveFullscreen(); dropImage();
+    setView(next, closedLine(next, status.policy));
+    return;
+  }
+  if (!status.hasFrame || status.stale) {
+    closeFrames(); leaveFullscreen(); dropImage();
+    setView('offline', offlineLine(status));
+    return;
+  }
+  if (status.frameSeq !== loadedSeq) loadFrame(status.frameSeq, mine);
+  else if (opening && image.naturalWidth > 0) goLive();
+  render();
+}
+
+// 시청권 시간이 다 됐다. 쉬는 시간을 센다.
+function endTicket() {
+  cooldownEndsAt = ticket.endsAt + ticket.cooldown * 1000;
+  dropTicket();
+  if (busy) return;                               // 서버에 묻는 중이면 그 답을 따른다
+  if (!['idle', 'connecting', 'live', 'paused'].includes(view)) return;
+  closeFrames();
+  leaveFullscreen();
+  dropImage();
+  if (cooldownNow() > 0) setView('ended'); else afterCooldown();
+}
+function afterCooldown() {
+  if (dailyUsedUp()) setView('daily', '내일 다시 볼 수 있어요.'); else setView('idle');
+  refreshStatus();
+}
+
+function act() {
+  const action = VIEWS[view].act;
+  if (action === 'start' || action === 'resume') start();
+  else if (action === 'pause') pause();
+}
+
+// 화면을 떠나면(다른 탭, 다른 앱, 페이지 이동, 카메라 창 닫기) 새 화면 받기를 멈춘다.
+function leave() {
+  if (view === 'live') pause();
+  else if (opening) {
+    const resuming = view === 'paused';
+    closeFrames();
+    if (resuming) render(); else setView('idle');
+  }
+}
+
+// ── 가게 앞 화면과 잇기 ──
+function initStatus() {
+  if (offlinePreview) {
+    stockCard.dataset.status = 'stale';
+    $('#stockPill').textContent = '미리보기 모드';
+    $('#stockHeadline').textContent = '배포된 사이트에서 현황을 볼 수 있어요';
+    $('#stockMeta').textContent = '로컬 HTML 파일에서는 서버 현황을 불러오지 못합니다.';
+    setView('error', '배포된 사이트에서 이용해 주세요.');
+    return;
+  }
+  refreshStatus();
 }
 
 function setCameraOpen(open) {
   cameraSection.hidden = !open;
   toggleCameraBtn.setAttribute('aria-expanded', String(open));
   toggleCameraBtn.textContent = open ? '카메라 창문 닫기' : '📷 카메라로 직접 보기';
-  if (open) {
-    startWatch();
-  } else {
-    stopWatching('paused', null, false);
-  }
+  if (!open) { leaveFullscreen(); leave(); return; }
+  // 버튼을 눌러 창을 열었으면 바로 재생한다.
+  if (!busy && !opening && (view === 'idle' || view === 'paused' || (view === 'connecting' && !offlinePreview))) start();
+  else render();
 }
 
-toggleCameraBtn.addEventListener('click', () => {
-  setCameraOpen(cameraSection.hidden);
+// ── 이벤트 ──
+toggleCameraBtn.addEventListener('click', () => setCameraOpen(cameraSection.hidden));
+$('#refreshStatusBtn').addEventListener('click', initStatus);
+
+$('#stageAction').addEventListener('click', act);
+$('#mainBtn').addEventListener('click', act);
+// 화면을 눌렀을 때: 마우스는 재생/일시 정지. 터치는 먼저 바를 띄우고, 떠 있으면 숨긴다.
+$('#surface').addEventListener('pointerdown', () => { tapWasVisible = player.classList.contains('show-controls'); });
+$('#surface').addEventListener('click', () => {
+  if (view === 'live' && lastPointer === 'touch') { if (tapWasVisible) sleep(); return; }
+  act();
 });
-
-$('#refreshStatusBtn').addEventListener('click', () => initStatus());
-
-$('#shadeBtn').addEventListener('click', () => {
-  if ($('#shadeBtn').dataset.action === 'status') initStatus();
-  else startWatch();
-});
-
-$('#refreshBtn').addEventListener('click', () => startWatch());
-
-pauseButton.addEventListener('click', () => {
-  if (state === 'paused') startWatch();
-  else if (state === 'live') stopWatching('paused', null, false);
-});
+player.addEventListener('pointermove', (event) => { if (event.pointerType === 'mouse') wake(); });
+player.addEventListener('pointerdown', (event) => { lastPointer = event.pointerType; wake(); });
+player.addEventListener('pointerleave', (event) => { if (event.pointerType === 'mouse') sleep(); });
+player.addEventListener('keydown', () => { lastPointer = ''; wake(); });
+player.addEventListener('focusin', wake);
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && (state === 'live' || state === 'connecting')) {
-    stopWatching('paused', null, true);
-  } else if (!document.hidden && autoPaused && state === 'paused' && !cameraSection.hidden) {
-    startWatch();
-  }
+  if (document.hidden) leave();
+  else if (view !== 'live' && view !== 'paused') refreshStatus();
 });
-
-window.addEventListener('pagehide', () => {
-  if (state === 'live' || state === 'connecting') stopWatching('paused', null, true);
-});
+window.addEventListener('pagehide', leave);
+window.addEventListener('pageshow', (event) => { if (event.persisted) refreshStatus(); });
 
 $('#fullscreenBtn').addEventListener('click', async () => {
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
-    else if (glass.requestFullscreen) await glass.requestFullscreen();
-    else notice('이 브라우저에서는 크게 보기를 지원하지 않아요.');
-  } catch {
-    notice('크게 보기로 전환할 수 없어요. 브라우저에서 다시 시도해 주세요.');
-  }
+    else if (player.requestFullscreen) await player.requestFullscreen();
+  } catch {}
 });
+document.addEventListener('fullscreenchange', render);
 
-document.addEventListener('fullscreenchange', () => {
-  $('#fullscreenLabel').textContent = document.fullscreenElement ? '작게 보기' : '크게 보기';
-});
+// ── 시계 ──
+setInterval(() => {
+  if (ticket && remainingNow() <= 0) endTicket();
+  else if (view === 'ended' && cooldownNow() <= 0) afterCooldown();
+  render();
+}, 250);
+// 카메라 창을 열어 둔 채 기다리는 동안에는 상태가 바뀌었는지 가끔 확인한다.
+setInterval(() => {
+  if (!document.hidden && !cameraSection.hidden && view !== 'live' && view !== 'paused' && !opening && !busy) refreshStatus();
+}, IDLE_REFRESH);
 
-setState('idle');
+render();
 initStatus();

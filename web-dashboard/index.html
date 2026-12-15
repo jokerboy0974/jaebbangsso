@@ -14,6 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@700&family=Gowun+Dodum&family=Jua&family=Nanum+Pen+Script&display=swap">
   <link rel="stylesheet" href="/src/shopfront.css">
+  <link rel="stylesheet" href="/src/player.css">
 </head>
 <body>
 <header class="fascia">
@@ -58,28 +59,40 @@
     </div>
 
     <div id="cameraSection" class="camera-section" hidden>
-      <div class="frame">
-        <span class="sample-badge" id="sampleBadge" hidden>합성 테스트 영상 · 실제 카메라 아님</span>
-        <span class="freshness-badge" id="freshnessBadge" hidden></span>
-        <div class="glass" id="glass" data-state="idle">
-          <img class="live-img" id="liveImg" alt="학교 빵 자판기 앞 실시간 카메라 화면">
-          <div class="dim" id="dimText">창문을 여는 중…</div>
-          <div class="shade">
-            <h2 id="shadeTitle">창문을 열어 확인해 보세요</h2>
-            <p id="shadeText">아래 버튼을 누르면 1분 동안 자판기 안쪽 화면을 실시간으로 볼 수 있어요.</p>
-            <button type="button" class="btn solid" id="shadeBtn" data-action="watch">창문 열어보기</button>
-            <svg class="shade-cord" viewBox="0 0 20 40" aria-hidden="true"><path d="M10 0V26" stroke="#8E5B34" stroke-width="2"/><circle cx="10" cy="32" r="6" fill="none" stroke="#8E5B34" stroke-width="2.5"/></svg>
+      <!-- 플레이어: 학교 Wi-Fi 안에서 쓰던 방문자 화면의 플레이어를 옮긴 것. 주소를 입력하는 곳이 없다. -->
+      <div class="player-panel">
+        <div class="player" id="player" data-state="connecting" aria-label="자판기 실시간 화면">
+          <div class="live-layer">
+            <img id="liveImg" alt="학교 빵 자판기 앞 실시간 카메라 화면">
+          </div>
+          <span class="sample-badge" id="sampleBadge" hidden>테스트 영상</span>
+          <span class="fresh-badge" id="freshBadge" hidden></span>
+          <div class="pause-veil" id="pauseVeil" aria-hidden="true">
+            <i aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></svg></i>
+            <strong>일시 정지 <span class="emoji" aria-hidden="true">☕</span></strong>
+          </div>
+
+          <div class="stage" id="stage" role="status" aria-live="polite">
+            <strong id="stageTitle" hidden></strong>
+            <button type="button" class="stage-action" id="stageAction" disabled aria-hidden="true"></button>
+            <span id="stageText"></span>
+            <small id="stageDetail" hidden></small>
+          </div>
+
+          <button type="button" class="surface" id="surface"></button>
+
+          <div class="controls">
+            <div class="track" id="track" role="progressbar" aria-label="남은 시청 시간" aria-valuemin="0"><i id="trackFill"></i></div>
+            <div class="controls-row">
+              <button type="button" class="ctl" id="mainBtn" aria-label="실시간 시청 시작"></button>
+              <span class="ctl" id="timePill"></span>
+              <span class="spacer"></span>
+              <button type="button" class="ctl" id="fullscreenBtn" aria-label="크게 보기"></button>
+            </div>
           </div>
         </div>
-        <span class="decal" aria-hidden="true">갓 구운 빵 말고, 갓 확인한 빵</span>
-      </div>
 
-      <p id="connectionNotice" class="stream-notice" role="status" hidden></p>
-      <div class="controls">
-        <button type="button" class="btn" id="refreshBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>다시 보기</button>
-        <button type="button" class="btn" id="pauseBtn" disabled></button>
-        <span class="spacer"></span>
-        <button type="button" class="btn solid" id="fullscreenBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span id="fullscreenLabel">크게 보기</span></button>
+        <p class="daily"><span class="emoji" aria-hidden="true">⏱️</span> <span id="dailyLabel"></span> <b id="statDaily"></b></p>
       </div>
     </div>
   </section>
@@ -87,7 +100,7 @@
   <section class="about" aria-label="이용 안내">
     <div class="about-text">
       <p>재빵소는 자판기 유리창 안쪽만 비춰 남은 빵 유무와 실시간 화면을 보여줘요. 카메라 화면은 1회 1분(하루 5분)까지 볼 수 있고, 변화가 있을 때만 새 화면으로 바뀝니다.</p>
-      <p class="small">다른 탭으로 넘어가면 화면 갱신을 멈춰 학교 데이터와 배터리를 아껴요.</p>
+      <p class="small">다른 탭으로 넘어가거나 일시 정지하면 화면 갱신을 멈춰 학교 데이터와 배터리를 아껴요. 멈춰 둔 동안에도 시청 시간은 흘러가요.</p>
     </div>
     <div class="aboard" aria-hidden="true"><div><strong>오늘의 안내</strong><span>빵 남았나<br>먼저 보고 가기!</span></div></div>
   </section>
