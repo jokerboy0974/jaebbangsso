@@ -11,6 +11,7 @@ import {
   readRawBody,
   sendJson,
 } from './_lib/policy.js';
+import { MIN_GRANT_SECONDS, dailyLeft, describe, saveSession, settleViewer, viewerKeys } from './_lib/watchSession.js';
 
 export function createWatchHandler(deps = {}) {
   return async function handler(req, res) {
@@ -63,86 +64,65 @@ export function createWatchHandler(deps = {}) {
 
     const viewerHash = hashViewerId(viewerId, env.WATCH_TOKEN_SECRET);
     const { dateStr } = getKstParts(new Date(currentMs));
-    const activeKey = `jb:viewer:${viewerHash}:active`;
-    const cooldownKey = `jb:viewer:${viewerHash}:cooldown`;
-    const dailyKey = `jb:viewer:${viewerHash}:daily:${dateStr}`;
+    const keys = viewerKeys(viewerHash, dateStr);
 
     const rawMeta = await store.get('jb:latest_meta');
     const meta = rawMeta ? JSON.parse(rawMeta) : null;
 
-    // 1) Keep existing expiration if user refreshes while watch ticket is still active.
-    const existingActiveExp = Number(await store.get(activeKey));
-    if (existingActiveExp && existingActiveExp > currentMs) {
-      const usedDaily = Number(await store.get(dailyKey)) || 0;
-      return sendJson(
-        res,
-        200,
-        {
-          ok: true,
-          expiresAt: existingActiveExp,
-          remainingSeconds: Math.max(1, Math.ceil((existingActiveExp - currentMs) / 1000)),
-          remainingDailySeconds: Math.max(0, policy.dailySeconds - usedDaily),
-          cooldownSeconds: policy.cooldownSeconds,
-          pollIntervalMs: policy.pollIntervalMs,
-          frameSeq: meta?.seq || 0,
-        },
-        extraHeaders
-      );
+    // Charge what was watched since the last request; close the session if it ran out.
+    const viewer = await settleViewer(store, keys, policy, currentMs);
+    let session = viewer.session;
+
+    if (session) {
+      // 1) An unfinished session: keep it running, or resume it if it was paused.
+      //    Time did not pass while it was paused.
+      if (session.runningSince === null) {
+        session = { ...session, runningSince: currentMs, idleSince: null };
+        await saveSession(store, keys, session);
+      }
+    } else {
+      // 2) Check cooldown after the previous watch ended.
+      if (viewer.cooldownUntil > currentMs) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((viewer.cooldownUntil - currentMs) / 1000));
+        return sendJson(
+          res,
+          429,
+          {
+            ok: false,
+            reason: 'cooldown',
+            retryAfterSeconds,
+            remainingDailySeconds: Math.round(dailyLeft(policy, viewer.usedSeconds) * 10) / 10,
+            message: `잠시 쉬는 중이에요. ${retryAfterSeconds}초 뒤에 다시 볼 수 있어요.`,
+          },
+          extraHeaders
+        );
+      }
+
+      // 3) Check anonymous cookie daily budget. Only time actually watched is counted.
+      const left = dailyLeft(policy, viewer.usedSeconds);
+      if (left < MIN_GRANT_SECONDS) {
+        return sendJson(
+          res,
+          429,
+          {
+            ok: false,
+            reason: 'daily_limit',
+            remainingDailySeconds: 0,
+            message: '오늘 볼 수 있는 시간을 모두 사용했어요. 내일 다시 이용해 주세요.',
+          },
+          extraHeaders
+        );
+      }
+
+      const grantedSeconds = Math.min(policy.watchSeconds, left);
+      session = { grantedSeconds, remainingMs: Math.round(grantedSeconds * 1000), runningSince: currentMs, idleSince: null };
+      await saveSession(store, keys, session);
     }
-
-    // 2) Check cooldown after previous watch ended.
-    const cooldownUntil = Number(await store.get(cooldownKey));
-    if (cooldownUntil && cooldownUntil > currentMs) {
-      const retryAfterSeconds = Math.max(1, Math.ceil((cooldownUntil - currentMs) / 1000));
-      return sendJson(
-        res,
-        429,
-        {
-          ok: false,
-          reason: 'cooldown',
-          retryAfterSeconds,
-          message: `잠시 쉬는 중이에요. ${retryAfterSeconds}초 뒤에 다시 볼 수 있어요.`,
-        },
-        extraHeaders
-      );
-    }
-
-    // 3) Check anonymous cookie daily budget.
-    const usedDaily = Number(await store.get(dailyKey)) || 0;
-    if (usedDaily + policy.watchSeconds > policy.dailySeconds) {
-      return sendJson(
-        res,
-        429,
-        {
-          ok: false,
-          reason: 'daily_limit',
-          remainingDailySeconds: 0,
-          message: '오늘 볼 수 있는 시간을 모두 사용했어요. 내일 다시 이용해 주세요.',
-        },
-        extraHeaders
-      );
-    }
-
-    const nextDaily = usedDaily + policy.watchSeconds;
-    const expiresAt = currentMs + policy.watchSeconds * 1000;
-    const nextCooldownUntil = expiresAt + policy.cooldownSeconds * 1000;
-
-    await store.set(dailyKey, String(nextDaily), { ex: 86400 });
-    await store.set(activeKey, String(expiresAt), { ex: policy.watchSeconds });
-    await store.set(cooldownKey, String(nextCooldownUntil), { ex: policy.watchSeconds + policy.cooldownSeconds });
 
     return sendJson(
       res,
       200,
-      {
-        ok: true,
-        expiresAt,
-        remainingSeconds: policy.watchSeconds,
-        remainingDailySeconds: Math.max(0, policy.dailySeconds - nextDaily),
-        cooldownSeconds: policy.cooldownSeconds,
-        pollIntervalMs: policy.pollIntervalMs,
-        frameSeq: meta?.seq || 0,
-      },
+      { ok: true, ...describe(session, policy, viewer.usedSeconds, currentMs), frameSeq: meta?.seq || 0 },
       extraHeaders
     );
   };

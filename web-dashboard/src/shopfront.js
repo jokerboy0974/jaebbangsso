@@ -149,9 +149,10 @@ let limits = { watchSeconds: 60, cooldownSeconds: 30, dailySeconds: 300 };
 let pollIntervalMs = 2000;
 let view = 'connecting';      // 처음에는 서버에 상태를 묻는 중
 let known = false;            // 상태 응답을 한 번이라도 받았는가
-let ticket = null;            // { granted, endsAt, cooldown } 시청권. endsAt 은 이 화면의 시계(performance.now) 기준
+let ticket = null;            // { granted, remaining, at, cooldown } 시청권. at 은 remaining 을 받아 적은 때(performance.now)
 let cooldownEndsAt = 0;       // 다시 볼 수 있게 되는 때
-let dailyAfter = null;        // 지금 시청권을 다 쓴 뒤 오늘 남는 초. 한 번도 재생하지 않았으면 모른다(null)
+let daily = null;             // { left, at } 오늘 남은 초. 한 번도 재생하지 않았으면 모른다(null)
+let pauseSent = null;         // 서버에 "멈춤"을 알리는 중이면 그 요청
 let seen = null;              // { age, at } 카메라가 마지막으로 확인된 때
 let detail = '';              // 안내 문구 아래에 덧붙이는 한 줄
 let generation = 0;           // 화면 받기 번호. 바뀌면 이전 응답은 버린다
@@ -164,6 +165,7 @@ let started = false, hideTimer = 0, swingTimer = 0, lastPointer = '', tapWasVisi
 let shownView = null, shownIcon = null, shownFull = null, shownDetail = null, shownSign = null;
 const HIDE_AFTER = 3000;
 const CONNECT_TIMEOUT = 8000;
+const MIN_GRANT_SECONDS = 5;  // 하루 남은 시간이 이보다 적으면 서버가 새로 열어 주지 않는다
 const IDLE_REFRESH = 10000;
 
 const now = () => performance.now();
@@ -175,11 +177,13 @@ const words = (seconds) => {
 };
 const short = (seconds) => (seconds < 120 ? `${seconds}초` : words(seconds));   // 60초, 30초는 초로 적는다
 const hhmm = (ms) => new Date(ms).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-// 시청권은 받은 때부터 서버 시계로 흐른다. 일시 정지해도 멈추지 않는다.
-const remainingNow = () => (ticket ? Math.max(0, (ticket.endsAt - now()) / 1000) : 0);
+// 시간은 서버가 알려 준 값에서, 화면을 받는 동안에만 줄여 센다. 일시 정지 중에는 서버도 화면도 세지 않는다.
+const running = () => view === 'live' || opening;
+const runningFor = (since) => (running() ? Math.max(0, (now() - since) / 1000) : 0);
+const remainingNow = () => (ticket ? Math.max(0, ticket.remaining - runningFor(ticket.at)) : 0);
 const cooldownNow = () => (ticket ? 0 : Math.max(0, (cooldownEndsAt - now()) / 1000));
-const dailyNow = () => (dailyAfter === null ? null : Math.max(0, dailyAfter + remainingNow()));
-const dailyUsedUp = () => dailyAfter !== null && dailyAfter < limits.watchSeconds;
+const dailyNow = () => (daily === null ? null : Math.max(0, daily.left - runningFor(daily.at)));
+const dailyUsedUp = () => daily !== null && dailyNow() < MIN_GRANT_SECONDS;
 const validSeq = (seq) => Number.isSafeInteger(seq) && seq > 0;
 
 function replay(element, name = 'swap') {
@@ -320,6 +324,31 @@ async function api(path, options) {
 }
 const askWatch = () => api('/api/watch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
 
+// 화면 받기를 멈추기 직전에 부른다: 지금까지 센 시간을 굳힌다. 이 뒤로는 다시 볼 때까지 줄지 않는다.
+function holdTicket() {
+  const at = now();
+  if (ticket) { ticket.remaining = remainingNow(); ticket.at = at; }
+  if (daily) daily = { left: dailyNow(), at };
+}
+
+// 서버에 "멈췄다"고 알린다. 서버는 이때부터 시청 시간을 세지 않고, 남은 시간을 정확한 값으로 돌려준다.
+// 화면을 떠나는 중에도 보내지도록 keepalive 를 쓴다. 보내는 내용은 없다.
+function tellPause() {
+  if (offlinePreview || !ticket) return;
+  const mine = generation;
+  const sent = (async () => {
+    let result = null;
+    try { result = await api('/api/pause', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch {}
+    if (pauseSent === sent) pauseSent = null;
+    if (mine !== generation || running() || busy || !result || !result.ok || !result.data) return;   // 그 사이 다시 보기 시작했으면 버린다
+    const data = result.data, at = now();
+    if (ticket && data.remainingSeconds > 0) { ticket.remaining = data.remainingSeconds; ticket.at = at; }
+    if (Number.isFinite(data.remainingDailySeconds)) daily = { left: Math.max(0, data.remainingDailySeconds), at };
+    render();
+  })();
+  pauseSent = sent;
+}
+
 // 서버가 닫혀 있다고 하면 그 까닭에 맞는 화면 이름을, 열려 있으면 '' 를 돌려준다.
 function closedView(reason) {
   if (reason === 'camera_off') return 'camera_off';
@@ -388,11 +417,12 @@ function refuse(result) {
   if (reason === 'cooldown') {
     dropTicket();
     cooldownEndsAt = now() + (Number(data.retryAfterSeconds) || limits.cooldownSeconds) * 1000;
+    if (Number.isFinite(data.remainingDailySeconds)) daily = { left: Math.max(0, data.remainingDailySeconds), at: now() };
     dropImage();
     setView('ended');
   } else if (reason === 'daily_limit') {
     dropTicket();
-    dailyAfter = 0;
+    daily = { left: 0, at: now() };
     dropImage();
     setView('daily', '내일 다시 볼 수 있어요.');
   } else if (reason === 'camera_off' || reason === 'closed_date' || reason === 'closed_hours') {
@@ -407,10 +437,12 @@ function refuse(result) {
 }
 
 function acceptTicket(data) {
+  const at = now();
   const remaining = Number.isFinite(data.remainingSeconds) && data.remainingSeconds > 0 ? data.remainingSeconds : limits.watchSeconds;
+  const granted = Number.isFinite(data.grantedSeconds) && data.grantedSeconds > 0 ? data.grantedSeconds : limits.watchSeconds;
   const cooldown = Number.isFinite(data.cooldownSeconds) && data.cooldownSeconds >= 0 ? data.cooldownSeconds : limits.cooldownSeconds;
-  ticket = { granted: Math.max(limits.watchSeconds, remaining), endsAt: now() + remaining * 1000, cooldown };
-  dailyAfter = Number.isFinite(data.remainingDailySeconds) ? Math.max(0, data.remainingDailySeconds) : null;
+  ticket = { granted: Math.max(granted, remaining), remaining, at, cooldown };
+  daily = Number.isFinite(data.remainingDailySeconds) ? { left: Math.max(0, data.remainingDailySeconds), at } : null;
   if (Number.isFinite(data.pollIntervalMs)) pollIntervalMs = Math.min(10000, Math.max(1000, data.pollIntervalMs));
 }
 function dropTicket() { ticket = null; }
@@ -423,6 +455,7 @@ async function start() {
   busy = true;
   if (resuming) { pending = true; render(); } else setView('connecting');
   let result = null;
+  if (pauseSent) await pauseSent;                  // 앞서 보낸 "멈춤"이 서버에 닿은 뒤에 다시 시작한다
   try { result = await askWatch(); } catch {}
   busy = false;
   const granted = Boolean(result && result.ok && result.data);
@@ -430,6 +463,7 @@ async function start() {
   if (document.hidden || cameraSection.hidden) {   // 기다리는 사이 화면을 떠났으면 열지 않는다
     pending = false;
     if (resuming) render(); else setView('idle');
+    if (granted) tellPause();                      // 서버는 이미 세기 시작했으므로 멈췄다고 알린다
     return;
   }
   if (granted) { openFrames(); return; }
@@ -498,7 +532,9 @@ function loadFrame(seq, mine) {
 // 화면이 열리지 않았다. 까닭(카메라 꺼짐, 연결 끊김 등)을 서버에 물어본다.
 async function framesFailed() {
   const resuming = view === 'paused';
+  holdTicket();
   closeFrames();
+  tellPause();                               // 화면이 나오지 않는 동안에는 시간을 쓰지 않는다
   if (resuming) { render(); return; }        // 멈춘 화면으로 두고, 다시 보기를 누르면 이어진다
   leaveFullscreen();
   busy = true;
@@ -514,8 +550,10 @@ async function framesFailed() {
 
 function pause() {
   if (view !== 'live') return;
+  holdTicket();
   closeFrames();
   setView('paused');
+  tellPause();
 }
 
 function leaveFullscreen() {
@@ -532,7 +570,7 @@ async function poll() {
   if (pollingFor === mine) pollingFor = -1;
   if (mine !== generation) return;
   if (!result || !result.ok || !result.data) {
-    if (++pollFails >= 3) { closeFrames(); leaveFullscreen(); dropImage(); setView('error', '잠시 뒤에 다시 시도해 주세요.'); }
+    if (++pollFails >= 3) { holdTicket(); closeFrames(); leaveFullscreen(); dropImage(); setView('error', '잠시 뒤에 다시 시도해 주세요.'); tellPause(); }
     return;
   }
   pollFails = 0;
@@ -540,13 +578,15 @@ async function poll() {
   noteStatus(status);
   if (!status.open) {
     const next = closedView(status.reason);
-    closeFrames(); leaveFullscreen(); dropImage();
+    holdTicket(); closeFrames(); leaveFullscreen(); dropImage();
     setView(next, closedLine(next, status.policy));
+    tellPause();
     return;
   }
   if (!status.hasFrame || status.stale) {
-    closeFrames(); leaveFullscreen(); dropImage();
+    holdTicket(); closeFrames(); leaveFullscreen(); dropImage();
     setView('offline', offlineLine(status));
+    tellPause();
     return;
   }
   if (status.frameSeq !== loadedSeq) loadFrame(status.frameSeq, mine);
@@ -556,7 +596,8 @@ async function poll() {
 
 // 시청권 시간이 다 됐다. 쉬는 시간을 센다.
 function endTicket() {
-  cooldownEndsAt = ticket.endsAt + ticket.cooldown * 1000;
+  holdTicket();
+  cooldownEndsAt = now() + ticket.cooldown * 1000;
   dropTicket();
   if (busy) return;                               // 서버에 묻는 중이면 그 답을 따른다
   if (!['idle', 'connecting', 'live', 'paused'].includes(view)) return;
@@ -581,8 +622,10 @@ function leave() {
   if (view === 'live') pause();
   else if (opening) {
     const resuming = view === 'paused';
+    holdTicket();
     closeFrames();
     if (resuming) render(); else setView('idle');
+    tellPause();
   }
 }
 

@@ -4,6 +4,7 @@ import { MemoryStore } from '../_lib/store.js';
 import { createDeviceFrameHandler } from '../device/frame.js';
 import { createStatusHandler } from '../status.js';
 import { createWatchHandler } from '../watch.js';
+import { createPauseHandler } from '../pause.js';
 import { createFrameHandler } from '../frame.js';
 import { createAdminHandler } from '../admin/[...slug].js';
 import { hashPassword, verifyPassword } from '../_lib/adminAuth.js';
@@ -156,6 +157,78 @@ test('watch enforces empty JSON, refresh freeze, cooldown, and daily limit', asy
   await watchHandler({ method: 'POST', headers: { origin: env.SITE_ORIGIN, cookie: cookieHeader }, body: '{}' }, dailyRes);
   assert.equal(dailyRes.statusCode, 429);
   assert.equal(dailyRes.json().reason, 'daily_limit');
+});
+
+test('pause stops the clock: only watched time is charged, paused sessions expire', async () => {
+  let currentMs = 1_700_000_000_000;
+  const store = new MemoryStore(() => currentMs);
+  const env = makeEnv();
+  const watchHandler = createWatchHandler({ store, env, now: () => currentMs });
+  const pauseHandler = createPauseHandler({ store, env, now: () => currentMs });
+  let cookie = '';
+  const call = async (handler, headers = {}) => {
+    const res = mockRes();
+    await handler({ method: 'POST', headers: { origin: env.SITE_ORIGIN, cookie, ...headers }, body: '{}' }, res);
+    return res;
+  };
+
+  // Pause without a viewer cookie is harmless, and a foreign origin is refused.
+  const strangerRes = await call(pauseHandler);
+  assert.equal(strangerRes.statusCode, 200);
+  assert.equal(strangerRes.json().paused, false);
+  const foreignRes = await call(pauseHandler, { origin: 'https://evil.example' });
+  assert.equal(foreignRes.statusCode, 403);
+
+  // Watch 20 s, then pause.
+  const startRes = await call(watchHandler);
+  cookie = startRes.headers['set-cookie'].split(';')[0];
+  assert.equal(startRes.json().remainingSeconds, 60);
+  assert.equal(startRes.json().remainingDailySeconds, 300);
+  currentMs += 20_000;
+  const pausedRes = await call(pauseHandler);
+  assert.equal(pausedRes.json().paused, true);
+  assert.equal(pausedRes.json().remainingSeconds, 40);
+  assert.equal(pausedRes.json().remainingDailySeconds, 280);
+
+  // Five minutes paused: nothing is charged, and pausing twice changes nothing.
+  currentMs += 300_000;
+  const stillRes = await call(pauseHandler);
+  assert.equal(stillRes.json().remainingSeconds, 40);
+  assert.equal(stillRes.json().remainingDailySeconds, 280);
+
+  // Resume continues with the same 40 s.
+  const resumeRes = await call(watchHandler);
+  assert.equal(resumeRes.statusCode, 200);
+  assert.equal(resumeRes.json().remainingSeconds, 40);
+  assert.equal(resumeRes.json().grantedSeconds, 60);
+  assert.equal(resumeRes.json().paused, false);
+
+  // It runs out 40 s later; cooldown starts from that moment, and 60 s were charged in total.
+  currentMs += 50_000;
+  const endedRes = await call(watchHandler);
+  assert.equal(endedRes.statusCode, 429);
+  assert.equal(endedRes.json().reason, 'cooldown');
+  assert.equal(endedRes.json().retryAfterSeconds, 20);
+  assert.equal(endedRes.json().remainingDailySeconds, 240);
+
+  // A session left paused for 10 minutes is over; cooldown counts from that point.
+  currentMs += 30_000;
+  await call(watchHandler);
+  currentMs += 10_000;
+  await call(pauseHandler);
+  currentMs += 600_000 + 5_000;
+  const expiredRes = await call(watchHandler);
+  assert.equal(expiredRes.statusCode, 429);
+  assert.equal(expiredRes.json().retryAfterSeconds, 25);
+  assert.equal(expiredRes.json().remainingDailySeconds, 230);
+
+  // When less than a full watch is left for the day, the grant shrinks to what is left.
+  await store.set(`jb:settings`, JSON.stringify({ dailySeconds: 100 }));
+  currentMs += 60_000;
+  const shortRes = await call(watchHandler);
+  assert.equal(shortRes.statusCode, 200);
+  assert.equal(shortRes.json().grantedSeconds, 30);
+  assert.equal(shortRes.json().remainingSeconds, 30);
 });
 
 test('frame serves immutable JPEG by seq and blocks cross-site hotlink', async () => {
