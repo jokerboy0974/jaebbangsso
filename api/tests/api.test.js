@@ -680,3 +680,49 @@ test('live video prototype: Pi-only upload, admin-only playback, on only when sw
   currentMs += 15_000;
   assert.equal((await live('e=1700&n=3', cookie)).statusCode, 404);
 });
+
+test('standby: with the site closed the Pi only reports that it waits, and the admin screen is told', async () => {
+  let currentMs = Date.UTC(2026, 11, 14, 1, 0, 0);
+  const store = new MemoryStore(() => currentMs);
+  const env = makeEnv({ ADMIN_USERNAME: 'shic-admin', ADMIN_PASSWORD_HASH: hashPassword('shic-secret-pass') });
+  const adminHandler = createAdminHandler({ store, env, now: () => currentMs });
+  const deviceHandler = createDeviceFrameHandler({ store, env, now: () => currentMs });
+
+  const loginRes = mockRes();
+  await adminHandler(
+    {
+      method: 'POST',
+      url: '/api/admin/login',
+      headers: { origin: env.SITE_ORIGIN, 'x-forwarded-for': '198.51.100.9' },
+      body: JSON.stringify({ username: 'shic-admin', password: 'shic-secret-pass' }),
+    },
+    loginRes
+  );
+  const cookie = loginRes.headers['set-cookie'].split(';')[0];
+  const device = async () => {
+    const res = mockRes();
+    await adminHandler({ method: 'GET', url: '/api/admin/settings', headers: { cookie } }, res);
+    return res.json().device;
+  };
+  const beat = async (headers) => {
+    const res = mockRes();
+    await deviceHandler({ method: 'POST', url: '/api/device/frame?heartbeat=1', headers, body: '{}' }, res);
+    return res;
+  };
+
+  assert.equal((await device()).standbyAgeSeconds, null);
+
+  // Needs the device token like every other device call.
+  assert.equal((await beat({ authorization: 'Bearer wrong', 'x-camera': 'off' })).statusCode, 403);
+  assert.equal((await device()).standbyAgeSeconds, null);
+
+  const ok = await beat({ authorization: `Bearer ${env.BREAD_DEVICE_TOKEN}`, 'x-camera': 'off' });
+  assert.deepEqual(ok.json(), { ok: true, heartbeat: true, standby: true });
+  currentMs += 120_000;
+  const waiting = await device();
+  assert.equal(waiting.standbyAgeSeconds, 120);
+  assert.equal(waiting.hasFrame, false); // a standby report is not a picture
+
+  currentMs += 900_000; // the Pi went silent: the note expires
+  assert.equal((await device()).standbyAgeSeconds, null);
+});

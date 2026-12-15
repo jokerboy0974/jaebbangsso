@@ -253,13 +253,23 @@ const REASON_LABELS = {
   closed_hours: '운영 시간/요일 외',
 };
 
+function ago(seconds) {
+  return seconds < 90 ? `${seconds}초 전` : `${Math.round(seconds / 60)}분 전`;
+}
+
 function renderLiveSummary(data) {
   const pill = $('#liveOpenPill');
   pill.textContent = data.open ? '공개 중' : '비공개';
   $('#statusReasonText').textContent = REASON_LABELS[data.reason] || data.reason || '-';
 
   const dev = data.device || {};
-  if (!dev.hasFrame && !dev.lastSeenAt) {
+  if (!data.open) {
+    // 사이트가 닫혀 있으면 파이는 카메라 장치를 끄고 5분마다 대기 중임을 알린다.
+    const waiting = dev.standbyAgeSeconds != null && dev.standbyAgeSeconds < 700;
+    $('#deviceConnText').textContent = waiting
+      ? `카메라 꺼짐 · 파이 대기 중 (${ago(dev.standbyAgeSeconds)} 확인)`
+      : '카메라 꺼짐 · 파이가 대기 중인지 아직 확인되지 않음';
+  } else if (!dev.hasFrame && !dev.lastSeenAt) {
     $('#deviceConnText').textContent = '연결 기록 없음';
   } else if (dev.stale) {
     $('#deviceConnText').textContent = `응답 지연 (${dev.ageSeconds ?? '?'}초 전)`;

@@ -47,7 +47,15 @@ async function readJsonBody(req) {
   return JSON.parse(raw.toString('utf8'));
 }
 
+// While the site is closed the Pi turns its camera device off and only reports "waiting" now and then.
 async function readDeviceSummary(store, currentMs, staleSeconds) {
+  const summary = await readDeviceMeta(store, currentMs, staleSeconds);
+  const standbyAt = Number(await store.get('jb:standby'));
+  const known = Number.isFinite(standbyAt) && standbyAt > 0;
+  return { ...summary, standbyAgeSeconds: known ? Math.max(0, Math.floor((currentMs - standbyAt) / 1000)) : null };
+}
+
+async function readDeviceMeta(store, currentMs, staleSeconds) {
   const rawMeta = await store.get('jb:latest_meta');
   if (!rawMeta) {
     return {

@@ -4,6 +4,8 @@ import { readRawBody, safeEqual, sendJson } from '../_lib/policy.js';
 const MAX_FRAME_BYTES = 512 * 1024;
 const MAX_INVENTORY_HEADER = 8192;
 const FRAME_TTL_SECONDS = 300;
+const STANDBY_KEY = 'jb:standby';
+const STANDBY_TTL_SECONDS = 900;
 
 export function parseInventoryHeader(rawHeader) {
   if (!rawHeader || typeof rawHeader !== 'string' || rawHeader.length > MAX_INVENTORY_HEADER) {
@@ -64,6 +66,12 @@ export function createDeviceFrameHandler(deps = {}) {
     // Which revision of the admin's broadcast settings the Pi is running with (0: none yet).
     const appliedHeader = Number(req.headers?.['x-broadcast-applied']);
     const broadcastApplied = Number.isSafeInteger(appliedHeader) && appliedHeader >= 0 ? appliedHeader : null;
+
+    if (isHeartbeat && String(req.headers?.['x-camera'] || '') === 'off') {
+      // The site is closed, so the Pi keeps its camera device off and only says it is waiting.
+      await store.set(STANDBY_KEY, String(currentMs), { ex: STANDBY_TTL_SECONDS });
+      return sendJson(res, 200, { ok: true, heartbeat: true, standby: true }, noStore);
+    }
 
     if (isHeartbeat) {
       const rawMeta = await store.get('jb:latest_meta');
