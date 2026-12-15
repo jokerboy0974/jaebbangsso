@@ -555,6 +555,8 @@ function renderBroadcastState(data) {
   } else if (applied === revision) {
     text = `파이에 적용됨 · 지금 올라오는 사진 ${dev.width || '?'}×${dev.height || '?'}${dev.bytes ? ` · 약 ${Math.round(dev.bytes / 1024)} KB` : ''}`;
     state = 'applied';
+  } else if (!data.open) {
+    text = '저장됨 · 지금은 카메라가 꺼져 있습니다. 다시 열리면 파이가 이 설정으로 올립니다.';
   } else if (applied === null || applied === undefined) {
     text = '파이가 적용 여부를 알려 주지 않습니다. 파이의 프로그램이 예전 판이면 새 판으로 바꿔야 적용됩니다.';
   } else {
