@@ -435,6 +435,7 @@
 .crop-grid label { display: grid; gap: 6px; font-size: 13px; font-weight: 700; }
 .crop-grid input { width: 100%; min-height: 44px; padding: 8px 10px; border: 2px solid #d8c9ab; border-radius: 6px; background: #fff; font-size: 14px; }
 .crop-grid[aria-disabled="true"] { opacity: .5; }
+.video-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px; }
 .crop-error { margin: 8px 0 0; color: #b3261e; font-size: 13px; font-weight: 700; }
 .crop-preview { position: relative; margin-top: 14px; border-radius: 8px; overflow: hidden; background: #1c1c1c; touch-action: none; user-select: none; }
 .crop-preview img { display: block; width: 100%; height: auto; pointer-events: none; }

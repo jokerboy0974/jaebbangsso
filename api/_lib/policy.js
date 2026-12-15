@@ -22,7 +22,8 @@ export const DEFAULT_POLICY = {
  * `crop` is [left, top, width, height] in percent of the full camera picture, or null.
  */
 // `video`: H.264 live video prototype (admin-only preview). Off unless an admin turns it on.
-export const DEFAULT_BROADCAST = { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, video: false, revision: 0 };
+// `videoFps` / `videoKbps`: frame rate and target bitrate of that prototype video.
+export const DEFAULT_BROADCAST = { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, video: false, videoFps: 10, videoKbps: 300, revision: 0 };
 
 export function getBroadcast(policy) {
   const stored = policy && typeof policy.broadcast === 'object' && policy.broadcast ? policy.broadcast : {};

@@ -501,7 +501,7 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
   };
 
   // Until an admin saves them, revision is 0: the Pi keeps its own settings.
-  assert.deepEqual((await status()).broadcast, { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, video: false, revision: 0 });
+  assert.deepEqual((await status()).broadcast, { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, video: false, videoFps: 10, videoKbps: 300, revision: 0 });
 
   // Out-of-range values, unknown keys, a client-supplied revision and anything address-like are refused.
   for (const bad of [
@@ -514,6 +514,8 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
     { crop: [0, 0, 50] },
     { revision: 5 },
     { video: 'yes' },
+    { videoFps: 60 },
+    { videoKbps: 5000 },
     { url: 'https://evil.example/' },
     'https://evil.example/',
   ]) {
@@ -526,7 +528,7 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
   assert.equal(saved.statusCode, 200);
   const first = saved.json().broadcast;
   assert.equal(first.revision, currentMs);
-  assert.deepEqual((await status()).broadcast, { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50], video: false, revision: currentMs });
+  assert.deepEqual((await status()).broadcast, { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50], video: false, videoFps: 10, videoKbps: 300, revision: currentMs });
 
   currentMs += 60_000;
   const again = await put({ broadcast: { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50] } });
@@ -629,11 +631,13 @@ test('live video prototype: Pi-only upload, admin-only playback, on only when sw
       method: 'PUT',
       url: '/api/admin/settings',
       headers: { origin: env.SITE_ORIGIN, cookie, 'x-admin-csrf': csrfToken },
-      body: JSON.stringify({ broadcast: { video: true } }),
+      body: JSON.stringify({ broadcast: { video: true, videoFps: 15, videoKbps: 400 } }),
     },
     saved
   );
   assert.equal(saved.json().broadcast.video, true);
+  assert.equal(saved.json().broadcast.videoFps, 15);
+  assert.equal(saved.json().broadcast.videoKbps, 400);
   assert.equal(saved.json().broadcast.revision, currentMs);
 
   // Switched on: looking sets "want" for 15 s.

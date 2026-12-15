@@ -27,6 +27,8 @@ const bcIntervalInput = $('#bcInterval');
 const bcThresholdInput = $('#bcThreshold');
 const bcCropWhole = $('#bcCropWhole');
 const bcVideoInput = $('#bcVideo');
+const bcVideoFpsInput = $('#bcVideoFps');
+const bcVideoKbpsInput = $('#bcVideoKbps');
 const cropInputs = [$('#bcCropLeft'), $('#bcCropTop'), $('#bcCropWidth'), $('#bcCropHeight')];
 const cropGrid = $('#cropGrid');
 const cropError = $('#cropError');
@@ -333,6 +335,8 @@ function populateBroadcast(broadcast) {
   bcThresholdInput.value = String(b.threshold ?? 3);
   setCropInputs(Array.isArray(b.crop) ? b.crop : null);
   bcVideoInput.checked = Boolean(b.video);
+  bcVideoFpsInput.value = String(b.videoFps ?? 10);
+  bcVideoKbpsInput.value = String(b.videoKbps ?? 300);
 }
 
 function renderBroadcastState(data) {
@@ -619,6 +623,8 @@ settingsForm.addEventListener('submit', async (event) => {
       threshold: Number(bcThresholdInput.value),
       crop: cropChoice.crop,
       video: bcVideoInput.checked,
+      videoFps: Number(bcVideoFpsInput.value),
+      videoKbps: Number(bcVideoKbpsInput.value),
     },
   };
 

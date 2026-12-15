@@ -419,6 +419,10 @@
             <input type="checkbox" id="bcVideo">
             <span>영상 시험 켜기</span>
           </label>
+          <div class="crop-grid video-grid">
+            <label>영상 FPS (5~30)<input type="number" id="bcVideoFps" min="5" max="30" step="1" inputmode="numeric" value="10" required></label>
+            <label>전송량 kbps (100~1500)<input type="number" id="bcVideoKbps" min="100" max="1500" step="10" inputmode="numeric" value="300" required></label>
+          </div>
           <p class="hint">시제품입니다. 켜 두어도 학생 화면은 바뀌지 않고, 로그인한 관리자가 <a href="/live-test">영상 시험 화면</a>을 열어 둔 동안에만 파이가 영상을 만들어 올립니다. 시험이 끝나면 꺼 주세요.</p>
         </fieldset>
       </details>

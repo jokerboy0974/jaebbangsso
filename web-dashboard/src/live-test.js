@@ -18,6 +18,12 @@ let pieces = 0;
 let totalBytes = 0;
 let firstAt = 0;
 let lastMeta = null;
+let skipped = 0;               // 받으려 했는데 이미 지워졌거나 올라오지 않은 조각
+let stalls = 0;                // 재생이 받아 둔 영상을 다 써서 멈춘 횟수
+let playing = false;
+
+video.addEventListener('playing', () => { playing = true; });
+video.addEventListener('waiting', () => { if (playing) { stalls += 1; playing = false; } });
 
 function say(text, kind = 'wait') {
   stateText.textContent = text;
@@ -101,6 +107,7 @@ function showStats(meta, ageMs) {
     $('#statRate').textContent = `${Math.round((totalBytes * 8) / seconds / 1000)} kbps (${pieces}조각)`;
   }
   $('#statTotal').textContent = `${(totalBytes / 1024 / 1024).toFixed(2)} MB`;
+  $('#statGaps').textContent = `빠진 조각 ${skipped}개 · 재생 멈춤 ${stalls}회`;
   if (video.buffered.length) {
     const behind = video.buffered.end(video.buffered.length - 1) - video.currentTime;
     $('#statDelay').textContent = `약 ${(meta.segSeconds + ageMs / 1000 + Math.max(0, behind)).toFixed(1)}초`;
@@ -122,7 +129,7 @@ async function tick() {
     while (nextSeq <= meta.seq && !stopped) {
       const bytes = await getBytes(`/api/live?e=${meta.epoch}&n=${nextSeq}`);
       nextSeq += 1;
-      if (!bytes) continue;                  // 이미 지워진 조각은 건너뛴다
+      if (!bytes) { skipped += 1; continue; }   // 이미 지워졌거나 올라오지 않은 조각은 건너뛴다
       queue.push(bytes);
       pieces += 1;
       totalBytes += bytes.length;
