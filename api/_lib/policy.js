@@ -21,7 +21,8 @@ export const DEFAULT_POLICY = {
  * `revision` is 0 until an admin saves them once; the Pi leaves its own settings alone until then.
  * `crop` is [left, top, width, height] in percent of the full camera picture, or null.
  */
-export const DEFAULT_BROADCAST = { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, revision: 0 };
+// `video`: H.264 live video prototype (admin-only preview). Off unless an admin turns it on.
+export const DEFAULT_BROADCAST = { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, video: false, revision: 0 };
 
 export function getBroadcast(policy) {
   const stored = policy && typeof policy.broadcast === 'object' && policy.broadcast ? policy.broadcast : {};

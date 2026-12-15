@@ -36,7 +36,7 @@ function validateBroadcast(input, current, nowMs) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return { ok: false, message: '송출 설정 형식이 올바르지 않습니다.' };
   }
-  const allowed = new Set(['height', 'quality', 'intervalSeconds', 'threshold', 'crop']);
+  const allowed = new Set(['height', 'quality', 'intervalSeconds', 'threshold', 'crop', 'video']);
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) return { ok: false, message: '허용되지 않은 송출 설정 항목이 포함되어 있습니다.' };
   }
@@ -48,6 +48,9 @@ function validateBroadcast(input, current, nowMs) {
     return { ok: false, message: '변화 기준은 0.5~20 사이의 숫자여야 합니다.' };
   }
   next.threshold = Math.round(next.threshold * 10) / 10;
+  if (typeof next.video !== 'boolean') {
+    return { ok: false, message: '영상 시험 설정은 켜기 또는 끄기여야 합니다.' };
+  }
   if (next.crop !== null) {
     const crop = next.crop;
     if (!Array.isArray(crop) || crop.length !== 4 || crop.some((part) => !Number.isInteger(part) || part < 0 || part > 100)) {
@@ -59,7 +62,7 @@ function validateBroadcast(input, current, nowMs) {
     }
     next.crop = left === 0 && top === 0 && width === 100 && height === 100 ? null : [left, top, width, height];
   }
-  const same = ['height', 'quality', 'intervalSeconds', 'threshold'].every((key) => next[key] === current[key])
+  const same = ['height', 'quality', 'intervalSeconds', 'threshold', 'video'].every((key) => next[key] === current[key])
     && JSON.stringify(next.crop) === JSON.stringify(current.crop);
   next.revision = same ? current.revision : Math.max(Math.floor(nowMs), (current.revision || 0) + 1);
   return { ok: true, broadcast: next };

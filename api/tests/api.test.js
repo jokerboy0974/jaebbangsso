@@ -5,6 +5,8 @@ import { createDeviceFrameHandler } from '../device/frame.js';
 import { createStatusHandler } from '../status.js';
 import { createWatchHandler } from '../watch.js';
 import { createPauseHandler } from '../pause.js';
+import { createDeviceSegmentHandler } from '../device/segment.js';
+import { createLiveHandler } from '../live.js';
 import { createFrameHandler } from '../frame.js';
 import { createAdminHandler } from '../admin/[...slug].js';
 import { hashPassword, verifyPassword } from '../_lib/adminAuth.js';
@@ -499,7 +501,7 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
   };
 
   // Until an admin saves them, revision is 0: the Pi keeps its own settings.
-  assert.deepEqual((await status()).broadcast, { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, revision: 0 });
+  assert.deepEqual((await status()).broadcast, { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, video: false, revision: 0 });
 
   // Out-of-range values, unknown keys, a client-supplied revision and anything address-like are refused.
   for (const bad of [
@@ -511,6 +513,7 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
     { crop: [60, 0, 50, 50] },
     { crop: [0, 0, 50] },
     { revision: 5 },
+    { video: 'yes' },
     { url: 'https://evil.example/' },
     'https://evil.example/',
   ]) {
@@ -523,7 +526,7 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
   assert.equal(saved.statusCode, 200);
   const first = saved.json().broadcast;
   assert.equal(first.revision, currentMs);
-  assert.deepEqual((await status()).broadcast, { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50], revision: currentMs });
+  assert.deepEqual((await status()).broadcast, { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50], video: false, revision: currentMs });
 
   currentMs += 60_000;
   const again = await put({ broadcast: { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50] } });
@@ -567,4 +570,109 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
   );
   assert.equal((await view()).device.broadcastApplied, currentMs);
   assert.equal((await view()).broadcast.revision, currentMs);
+});
+
+test('live video prototype: Pi-only upload, admin-only playback, on only when switched on and wanted', async () => {
+  let currentMs = Date.UTC(2026, 11, 14, 1, 0, 0);
+  const store = new MemoryStore(() => currentMs);
+  const env = makeEnv({ ADMIN_USERNAME: 'shic-admin', ADMIN_PASSWORD_HASH: hashPassword('shic-secret-pass') });
+  const adminHandler = createAdminHandler({ store, env, now: () => currentMs });
+  const segmentHandler = createDeviceSegmentHandler({ store, env, now: () => currentMs });
+  const liveHandler = createLiveHandler({ store, env, now: () => currentMs });
+  const box = (type, size = 16) => {
+    const out = Buffer.alloc(size);
+    out.writeUInt32BE(size, 0);
+    out.write(type, 4, 'latin1');
+    return out;
+  };
+  const device = async (query, body, headers = {}) => {
+    const res = mockRes();
+    await segmentHandler(
+      { method: 'POST', url: `/api/device/segment?${query}`, headers: { authorization: `Bearer ${env.BREAD_DEVICE_TOKEN}`, ...headers }, body },
+      res
+    );
+    return res;
+  };
+  const live = async (query, cookie = '') => {
+    const res = mockRes();
+    await liveHandler({ method: 'GET', url: `/api/live?${query}`, headers: { cookie } }, res);
+    return res;
+  };
+
+  // Without the device token nothing is accepted; without an admin session nothing is served.
+  const noToken = mockRes();
+  await segmentHandler({ method: 'POST', url: '/api/device/segment?poll=1', headers: {}, body: '' }, noToken);
+  assert.equal(noToken.statusCode, 403);
+  assert.equal((await live('meta=1')).statusCode, 401);
+  assert.equal((await live('e=5&n=1')).statusCode, 401);
+
+  const loginRes = mockRes();
+  await adminHandler(
+    {
+      method: 'POST',
+      url: '/api/admin/login',
+      headers: { origin: env.SITE_ORIGIN, 'x-forwarded-for': '198.51.100.11' },
+      body: JSON.stringify({ username: 'shic-admin', password: 'shic-secret-pass' }),
+    },
+    loginRes
+  );
+  const { csrfToken } = loginRes.json();
+  const cookie = loginRes.headers['set-cookie'].split(';')[0];
+
+  // Switched off (the default): an admin looking at the page does not make the Pi encode.
+  assert.deepEqual((await live('meta=1', cookie)).json(), { ok: true, enabled: false, live: null, ageMs: null });
+  assert.equal((await device('poll=1', '')).json().want, false);
+
+  const saved = mockRes();
+  await adminHandler(
+    {
+      method: 'PUT',
+      url: '/api/admin/settings',
+      headers: { origin: env.SITE_ORIGIN, cookie, 'x-admin-csrf': csrfToken },
+      body: JSON.stringify({ broadcast: { video: true } }),
+    },
+    saved
+  );
+  assert.equal(saved.json().broadcast.video, true);
+  assert.equal(saved.json().broadcast.revision, currentMs);
+
+  // Switched on: looking sets "want" for 15 s.
+  assert.equal((await live('meta=1', cookie)).json().enabled, true);
+  assert.equal((await device('poll=1', '')).json().want, true);
+
+  // Only real MP4 pieces with plain numbers are stored.
+  assert.equal((await device('e=1700&init=1', box('moof'))).statusCode, 400);
+  assert.equal((await device('e=1700&n=1', box('ftyp'))).statusCode, 400);
+  assert.equal((await device('e=1700&n=abc', box('moof'))).statusCode, 400);
+  assert.equal((await device('e=https://evil.example&n=1', box('moof'))).statusCode, 400);
+  assert.equal((await device('e=1700&n=1', Buffer.alloc(1024 * 1024 + 1))).statusCode >= 400, true);
+
+  assert.equal((await device('e=1700&init=1', box('ftyp', 32))).statusCode, 200);
+  const sent = await device('e=1700&n=3', box('moof', 64), {
+    'x-codec': 'avc1.64001f',
+    'x-frame-width': '960',
+    'x-frame-height': '540',
+    'x-fps': '10',
+    'x-seg-seconds': '2',
+  });
+  assert.deepEqual(sent.json(), { ok: true, want: true });
+
+  const meta = (await live('meta=1', cookie)).json();
+  assert.deepEqual(meta.live, { epoch: 1700, seq: 3, codec: 'avc1.64001f', width: 960, height: 540, fps: 10, segSeconds: 2, bytes: 64, at: currentMs });
+  const init = await live('e=1700&init=1', cookie);
+  assert.equal(init.headers['content-type'], 'video/mp4');
+  assert.equal(init.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(init.buffer(), box('ftyp', 32));
+  assert.deepEqual((await live('e=1700&n=3', cookie)).buffer(), box('moof', 64));
+  assert.equal((await live('e=1700&n=4', cookie)).statusCode, 404);
+  assert.equal((await live('e=1700&n=../x', cookie)).statusCode, 400);
+  // A codec string that is not a plain avc1 id is dropped, never echoed.
+  await device('e=1700&n=4', box('moof'), { 'x-codec': 'avc1.64001f"; evil' });
+  assert.equal((await live('meta=1', cookie)).json().live.codec, '');
+
+  // Nobody looks for 15 s: the Pi is told to stop, and pieces disappear after 30 s.
+  currentMs += 16_000;
+  assert.equal((await device('poll=1', '')).json().want, false);
+  currentMs += 15_000;
+  assert.equal((await live('e=1700&n=3', cookie)).statusCode, 404);
 });
