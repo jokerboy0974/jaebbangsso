@@ -238,6 +238,61 @@
         <ul id="closedDatesList" class="date-chip-list" aria-label="등록된 휴교일 목록"></ul>
       </div>
 
+      <details class="advanced-box" id="timetableBox">
+        <summary>수업 시간에는 카메라 끄기 (교시 시간표)</summary>
+        <label class="crop-whole">
+          <input type="checkbox" id="ttEnabled">
+          <span>수업 시간에는 닫고, 쉬는 시간·점심시간에만 열기</span>
+        </label>
+        <p class="hint">켜 두면 아래에 적은 교시 동안에는 사이트를 닫고 파이의 카메라 장치도 끕니다(카메라 불이 꺼집니다). 각 교시가 끝나기 몇 분 전부터, 그리고 교시와 교시 사이(쉬는 시간·점심시간)에는 엽니다. 위의 운영 요일·여는 시각·닫는 시각 안에서만 적용됩니다.</p>
+        <div class="crop-grid video-grid">
+          <label>교시가 끝나기 몇 분 전부터 열기 (0~30)<input type="number" id="ttLead" min="0" max="30" step="1" inputmode="numeric" value="5" required></label>
+        </div>
+        <ol id="ttList" class="tt-list" aria-label="교시 목록"></ol>
+        <p id="ttError" class="crop-error" role="alert" hidden></p>
+        <div class="date-add-row">
+          <button type="button" class="btn" id="ttAddBtn">교시 추가</button>
+        </div>
+        <p class="hint" id="ttPreview" role="status"></p>
+      </details>
+
+      <details class="advanced-box" id="accessBox">
+        <summary>학교 안에서만 보기 (접속 제한)</summary>
+        <div class="field">
+          <label for="acMode">제한 방식</label>
+          <select id="acMode">
+            <option value="off">제한 없음 (어디서나 볼 수 있음)</option>
+            <option value="network">학교 Wi-Fi에서만</option>
+            <option value="network_or_location">학교 Wi-Fi이거나, 위치가 학교 근처일 때</option>
+          </select>
+          <span class="hint">「학교 Wi-Fi에서만」은 가장 확실하지만 학교 안에서도 모바일 데이터로는 볼 수 없습니다. 「위치」는 학생 기기가 알려 주는 값이라 일부러 속이는 것까지 막지는 못합니다. 위치는 확인에만 쓰고 저장하지 않습니다.</span>
+        </div>
+        <div class="field">
+          <label for="acNetInput">학교 Wi-Fi의 공인 주소 (최대 8개)</label>
+          <span class="hint">학교 Wi-Fi에 연결한 기기로 이 화면을 열면 아래에 그 주소가 보입니다. 학교에 Wi-Fi가 여러 종류면 종류마다 한 번씩 등록하세요. 주소가 바뀌면 다시 등록해야 합니다.</span>
+          <p class="hint" id="acMineText" role="status"></p>
+          <div class="date-add-row">
+            <input type="text" id="acNetInput" inputmode="text" autocomplete="off" spellcheck="false" placeholder="예: 203.0.113.7 또는 203.0.113.0/24" aria-describedby="acNetError">
+            <button type="button" class="btn" id="acAddBtn">주소 추가</button>
+            <button type="button" class="btn" id="acAddMineBtn">지금 이 접속 주소 등록</button>
+          </div>
+          <p id="acNetError" class="crop-error" role="alert" hidden></p>
+          <ul id="acNetList" class="date-chip-list" aria-label="등록된 학교 네트워크 주소"></ul>
+        </div>
+        <fieldset class="fieldset">
+          <legend>학교 위치 (「위치」 방식에서만 사용)</legend>
+          <div class="crop-grid">
+            <label>위도<input type="number" id="acLat" min="-90" max="90" step="0.00001" inputmode="decimal"></label>
+            <label>경도<input type="number" id="acLng" min="-180" max="180" step="0.00001" inputmode="decimal"></label>
+            <label>허용 반경 m (100~3000)<input type="number" id="acRadius" min="100" max="3000" step="50" inputmode="numeric" value="500" required></label>
+          </div>
+          <div class="date-add-row">
+            <button type="button" class="btn" id="acHereBtn">지금 이 기기의 위치로 채우기</button>
+          </div>
+          <p class="hint" id="acHereText" role="status">학교 안에서 이 버튼을 누르면 위도·경도가 채워집니다. 저장을 눌러야 적용됩니다.</p>
+        </fieldset>
+      </details>
+
       <details class="advanced-box">
         <summary>시청 제한 세부 설정 (1회 · 일일 · 쿨다운)</summary>
         <div class="advanced-grid">
@@ -414,16 +469,17 @@
         </fieldset>
 
         <fieldset class="fieldset">
-          <legend>움직이는 영상 시험 (H.264)</legend>
+          <legend>움직이는 영상 (H.264)</legend>
           <label class="crop-whole">
             <input type="checkbox" id="bcVideo">
-            <span>영상 시험 켜기</span>
+            <span>학생 화면에 영상으로 보여 주기</span>
           </label>
           <div class="crop-grid video-grid">
-            <label>영상 FPS (5~30)<input type="number" id="bcVideoFps" min="5" max="30" step="1" inputmode="numeric" value="10" required></label>
+            <label>영상 FPS (5~30)<input type="number" id="bcVideoFps" min="5" max="30" step="1" inputmode="numeric" value="15" required></label>
             <label>전송량 kbps (100~1500)<input type="number" id="bcVideoKbps" min="100" max="1500" step="10" inputmode="numeric" value="300" required></label>
+            <label>하루 영상 시간 분 (5~600)<input type="number" id="bcVideoDaily" min="5" max="600" step="5" inputmode="numeric" value="60" required></label>
           </div>
-          <p class="hint">시제품입니다. 켜 두어도 학생 화면은 바뀌지 않고, 로그인한 관리자가 <a href="/live-test">영상 시험 화면</a>을 열어 둔 동안에만 파이가 영상을 만들어 올립니다. 시험이 끝나면 꺼 주세요.</p>
+          <p class="hint">켜 두면 누군가 보고 있는 동안에만 파이가 영상을 만들어 올리고, 학생 화면은 사진 대신 영상으로 보입니다. 영상을 받지 못하는 기기와, 하루 영상 시간을 다 쓴 뒤에는 자동으로 사진으로 보입니다. 무료 한도 때문에 300 kbps 기준 한 달에 약 28시간까지만 가능하므로 하루 영상 시간을 60분 안팎으로 두기를 권합니다. 권장 값: 15 FPS · 300 kbps. <a href="/live-test">영상 시험 화면</a>에서 수치를 볼 수 있습니다.</p>
         </fieldset>
       </details>
 

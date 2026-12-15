@@ -436,6 +436,12 @@
 .crop-grid input { width: 100%; min-height: 44px; padding: 8px 10px; border: 2px solid #d8c9ab; border-radius: 6px; background: #fff; font-size: 14px; }
 .crop-grid[aria-disabled="true"] { opacity: .5; }
 .video-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px; }
+.tt-list { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 8px; }
+.tt-list li { display: grid; grid-template-columns: 4.5em minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; }
+.tt-list input { width: 100%; min-height: 44px; padding: 8px 10px; border: 2px solid #d8c9ab; border-radius: 6px; background: #fff; font-size: 14px; }
+.tt-list button { min-height: 44px; padding: 0 12px; border: 2px solid #d8c9ab; border-radius: 6px; background: #fff; color: #8e3422; font-weight: 700; }
+.tt-list .tt-empty { display: block; font-weight: 400; color: #6d5f48; }
+#accessBox select { width: 100%; min-height: 44px; padding: 8px 10px; border: 2px solid #d8c9ab; border-radius: 6px; background: #fff; font-size: 14px; }
 .crop-error { margin: 8px 0 0; color: #b3261e; font-size: 13px; font-weight: 700; }
 .crop-preview { position: relative; margin-top: 14px; border-radius: 8px; overflow: hidden; background: #1c1c1c; touch-action: none; user-select: none; }
 .crop-preview img { display: block; width: 100%; height: auto; pointer-events: none; }

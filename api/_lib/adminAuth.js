@@ -1,5 +1,6 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { DEFAULT_POLICY, getBroadcast, parseCookies, safeEqual } from './policy.js';
+import { DEFAULT_POLICY, getBroadcast, getTimetable, parseCookies, safeEqual } from './policy.js';
+import { getAccess, validateAccess } from './access.js';
 
 export const ADMIN_COOKIE_NAME = 'jb_admin';
 export const ADMIN_SESSION_TTL_SECONDS = 8 * 60 * 60;
@@ -20,6 +21,8 @@ export const ALLOWED_SETTINGS_KEYS = new Set([
   'staleSeconds',
   'pollIntervalMs',
   'broadcast',
+  'timetable',
+  'access',
 ]);
 
 const BROADCAST_INT_RANGES = [
@@ -28,6 +31,7 @@ const BROADCAST_INT_RANGES = [
   ['intervalSeconds', 1, 60, '사진 간격은 1~60초 정수여야 합니다.'],
   ['videoFps', 5, 30, '영상 FPS는 5~30 정수여야 합니다.'],
   ['videoKbps', 100, 1500, '영상 전송량은 100~1500 kbps 정수여야 합니다.'],
+  ['videoDailyMinutes', 5, 600, '하루 영상 시간은 5~600분 정수여야 합니다.'],
 ];
 
 /**
@@ -38,7 +42,7 @@ function validateBroadcast(input, current, nowMs) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return { ok: false, message: '송출 설정 형식이 올바르지 않습니다.' };
   }
-  const allowed = new Set(['height', 'quality', 'intervalSeconds', 'threshold', 'crop', 'video', 'videoFps', 'videoKbps']);
+  const allowed = new Set(['height', 'quality', 'intervalSeconds', 'threshold', 'crop', 'video', 'videoFps', 'videoKbps', 'videoDailyMinutes']);
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) return { ok: false, message: '허용되지 않은 송출 설정 항목이 포함되어 있습니다.' };
   }
@@ -51,7 +55,7 @@ function validateBroadcast(input, current, nowMs) {
   }
   next.threshold = Math.round(next.threshold * 10) / 10;
   if (typeof next.video !== 'boolean') {
-    return { ok: false, message: '영상 시험 설정은 켜기 또는 끄기여야 합니다.' };
+    return { ok: false, message: '영상 설정은 켜기 또는 끄기여야 합니다.' };
   }
   if (next.crop !== null) {
     const crop = next.crop;
@@ -64,6 +68,7 @@ function validateBroadcast(input, current, nowMs) {
     }
     next.crop = left === 0 && top === 0 && width === 100 && height === 100 ? null : [left, top, width, height];
   }
+  // videoDailyMinutes is enforced by the site, not the Pi, so it does not make a new revision.
   const same = ['height', 'quality', 'intervalSeconds', 'threshold', 'video', 'videoFps', 'videoKbps'].every((key) => next[key] === current[key])
     && JSON.stringify(next.crop) === JSON.stringify(current.crop);
   next.revision = same ? current.revision : Math.max(Math.floor(nowMs), (current.revision || 0) + 1);
@@ -71,6 +76,47 @@ function validateBroadcast(input, current, nowMs) {
 }
 
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function validateTimetable(input, current) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, message: '시간표 형식이 올바르지 않습니다.' };
+  }
+  const allowed = new Set(['enabled', 'leadMinutes', 'periods']);
+  for (const key of Object.keys(input)) {
+    if (!allowed.has(key)) return { ok: false, message: '허용되지 않은 시간표 항목이 포함되어 있습니다.' };
+  }
+  const next = { ...current, ...input };
+  if (typeof next.enabled !== 'boolean') {
+    return { ok: false, message: '시간표 사용 여부는 켜기 또는 끄기여야 합니다.' };
+  }
+  if (!Number.isInteger(next.leadMinutes) || next.leadMinutes < 0 || next.leadMinutes > 30) {
+    return { ok: false, message: '교시가 끝나기 전에 여는 시간은 0~30분 정수여야 합니다.' };
+  }
+  if (!Array.isArray(next.periods) || next.periods.length > 14) {
+    return { ok: false, message: '교시는 최대 14개까지 등록할 수 있습니다.' };
+  }
+  const periods = [];
+  for (const period of next.periods) {
+    const ok = period && typeof period === 'object' && typeof period.start === 'string' && typeof period.end === 'string'
+      && HHMM_RE.test(period.start) && HHMM_RE.test(period.end) && Object.keys(period).length === 2;
+    if (!ok) return { ok: false, message: '교시는 시작과 끝을 HH:MM 형식으로 적어야 합니다.' };
+    if (toMinutes(period.start) >= toMinutes(period.end)) {
+      return { ok: false, message: '교시의 끝 시각은 시작 시각보다 늦어야 합니다.' };
+    }
+    periods.push({ start: period.start, end: period.end });
+  }
+  periods.sort((a, b) => toMinutes(a.start) - toMinutes(b.start));
+  for (let i = 1; i < periods.length; i += 1) {
+    if (toMinutes(periods[i].start) < toMinutes(periods[i - 1].end)) {
+      return { ok: false, message: '교시 시간이 서로 겹칩니다.' };
+    }
+  }
+  if (next.enabled && periods.length === 0) {
+    return { ok: false, message: '시간표를 쓰려면 교시를 한 개 이상 적어야 합니다.' };
+  }
+  next.periods = periods;
+  return { ok: true, timetable: next };
+}
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const HEX_RE = /^[0-9a-f]+$/i;
 
@@ -248,6 +294,24 @@ export function validateSettingsPayload(payload, currentPolicy = DEFAULT_POLICY,
     merged.broadcast = result.broadcast;
   } else {
     merged.broadcast = currentBroadcast;
+  }
+
+  const currentTimetable = getTimetable(currentPolicy);
+  if ('timetable' in payload) {
+    const result = validateTimetable(payload.timetable, currentTimetable);
+    if (!result.ok) return result;
+    merged.timetable = result.timetable;
+  } else {
+    merged.timetable = currentTimetable;
+  }
+
+  const currentAccess = getAccess(currentPolicy);
+  if ('access' in payload) {
+    const result = validateAccess(payload.access, currentAccess);
+    if (!result.ok) return result;
+    merged.access = result.access;
+  } else {
+    merged.access = currentAccess;
   }
 
   if (merged.mode !== 'scheduled' && merged.mode !== 'always_open') {

@@ -10,6 +10,8 @@ import { createLiveHandler } from '../live.js';
 import { createFrameHandler } from '../frame.js';
 import { createAdminHandler } from '../admin/[...slug].js';
 import { hashPassword, verifyPassword } from '../_lib/adminAuth.js';
+import { checkViewKey, makeViewKey } from '../_lib/viewKey.js';
+import { isOpenNow, nextChangeAt } from '../_lib/policy.js';
 
 const SAMPLE_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0xff, 0xd9]);
 
@@ -249,12 +251,40 @@ test('frame serves immutable JPEG by seq and blocks cross-site hotlink', async (
   await frameHandler({ method: 'GET', url: '/api/frame?v=1', headers: { 'sec-fetch-site': 'cross-site' } }, hotlinkRes);
   assert.equal(hotlinkRes.statusCode, 403);
 
+  // Without the key that /api/watch hands out, the picture is not served (the watch limits cannot be skipped).
+  const bare = mockRes();
+  await frameHandler({ method: 'GET', url: '/api/frame?v=1', headers: { 'sec-fetch-site': 'same-origin' } }, bare);
+  assert.equal(bare.statusCode, 403);
+  assert.equal(bare.json().reason, 'no_ticket');
+  assert.equal(bare.headers['cache-control'], 'no-store');
+  const forged = mockRes();
+  await frameHandler({ method: 'GET', url: `/api/frame?v=1&k=${Math.floor(currentMs / 60000)}.${'0'.repeat(32)}`, headers: {} }, forged);
+  assert.equal(forged.statusCode, 403);
+
+  const key = makeViewKey(env, currentMs);
+  assert.match(key, /^\d+\.[0-9a-f]{32}$/);
   const imgRes = mockRes();
-  await frameHandler({ method: 'GET', url: '/api/frame?v=1', headers: { 'sec-fetch-site': 'same-origin' } }, imgRes);
+  await frameHandler({ method: 'GET', url: `/api/frame?v=1&k=${key}`, headers: { 'sec-fetch-site': 'same-origin' } }, imgRes);
   assert.equal(imgRes.statusCode, 200);
   assert.equal(imgRes.headers['content-type'], 'image/jpeg');
   assert.match(imgRes.headers['cache-control'], /immutable/);
   assert.deepEqual(imgRes.buffer(), SAMPLE_JPEG);
+  // A key cannot ask for "the newest picture" (that address would never change): a number is required.
+  const noNumber = mockRes();
+  await frameHandler({ method: 'GET', url: `/api/frame?k=${key}`, headers: {} }, noNumber);
+  assert.equal(noNumber.statusCode, 400);
+
+  // The key stops working a few minutes later, and one made with another secret never works.
+  assert.equal(checkViewKey(env, key, currentMs + 100_000), true);
+  assert.equal(checkViewKey(env, key, currentMs + 200_000), false);
+  assert.equal(checkViewKey(env, makeViewKey(makeEnv({ WATCH_TOKEN_SECRET: 'other' }), currentMs), currentMs), false);
+  assert.equal(checkViewKey(env, makeViewKey(env, currentMs + 120_000), currentMs), false);
+  const late = mockRes();
+  await createFrameHandler({ store, env, now: () => currentMs + 200_000 })(
+    { method: 'GET', url: `/api/frame?v=1&k=${key}`, headers: {} },
+    late
+  );
+  assert.equal(late.statusCode, 403);
 });
 
 test('admin password hashing verifies valid password and rejects invalid hashes', () => {
@@ -501,7 +531,7 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
   };
 
   // Until an admin saves them, revision is 0: the Pi keeps its own settings.
-  assert.deepEqual((await status()).broadcast, { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, video: false, videoFps: 10, videoKbps: 300, revision: 0 });
+  assert.deepEqual((await status()).broadcast, { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, video: false, videoFps: 15, videoKbps: 300, videoDailyMinutes: 60, revision: 0 });
 
   // Out-of-range values, unknown keys, a client-supplied revision and anything address-like are refused.
   for (const bad of [
@@ -528,7 +558,7 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
   assert.equal(saved.statusCode, 200);
   const first = saved.json().broadcast;
   assert.equal(first.revision, currentMs);
-  assert.deepEqual((await status()).broadcast, { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50], video: false, videoFps: 10, videoKbps: 300, revision: currentMs });
+  assert.deepEqual((await status()).broadcast, { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50], video: false, videoFps: 15, videoKbps: 300, videoDailyMinutes: 60, revision: currentMs });
 
   currentMs += 60_000;
   const again = await put({ broadcast: { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50] } });
@@ -574,7 +604,7 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
   assert.equal((await view()).broadcast.revision, currentMs);
 });
 
-test('live video prototype: Pi-only upload, admin-only playback, on only when switched on and wanted', async () => {
+test('live video: Pi-only upload, playback with a watch key or admin login, on only when switched on and wanted', async () => {
   let currentMs = Date.UTC(2026, 11, 14, 1, 0, 0);
   const store = new MemoryStore(() => currentMs);
   const env = makeEnv({ ADMIN_USERNAME: 'shic-admin', ADMIN_PASSWORD_HASH: hashPassword('shic-secret-pass') });
@@ -601,7 +631,7 @@ test('live video prototype: Pi-only upload, admin-only playback, on only when sw
     return res;
   };
 
-  // Without the device token nothing is accepted; without an admin session nothing is served.
+  // Without the device token nothing is accepted; without a watch key or an admin session nothing is served.
   const noToken = mockRes();
   await segmentHandler({ method: 'POST', url: '/api/device/segment?poll=1', headers: {}, body: '' }, noToken);
   assert.equal(noToken.statusCode, 403);
@@ -622,7 +652,7 @@ test('live video prototype: Pi-only upload, admin-only playback, on only when sw
   const cookie = loginRes.headers['set-cookie'].split(';')[0];
 
   // Switched off (the default): an admin looking at the page does not make the Pi encode.
-  assert.deepEqual((await live('meta=1', cookie)).json(), { ok: true, enabled: false, live: null, ageMs: null });
+  assert.deepEqual((await live('meta=1', cookie)).json(), { ok: true, enabled: false, over: false, live: null, ageMs: null });
   assert.equal((await device('poll=1', '')).json().want, false);
 
   const saved = mockRes();
@@ -674,11 +704,233 @@ test('live video prototype: Pi-only upload, admin-only playback, on only when sw
   await device('e=1700&n=4', box('moof'), { 'x-codec': 'avc1.64001f"; evil' });
   assert.equal((await live('meta=1', cookie)).json().live.codec, '');
 
+  // A student who was granted watch time plays the same pieces with the key, and the CDN may share them.
+  const key = makeViewKey(env, currentMs);
+  const shared = await live(`meta=1&k=${key}`);
+  assert.equal(shared.statusCode, 200);
+  assert.equal(shared.json().live.seq, 4);
+  assert.match(shared.headers['cache-control'], /public, s-maxage=2/);
+  // The pieces have their own keys (one address per piece for everybody), handed out with the meta.
+  const pieceKeys = shared.json().keys;
+  assert.equal(pieceKeys.block, 0);
+  const piece = await live(`e=1700&n=3&k=${pieceKeys.piece}`);
+  assert.deepEqual(piece.buffer(), box('moof', 64));
+  assert.match(piece.headers['cache-control'], /public.*immutable/);
+  assert.deepEqual((await live(`e=1700&init=1&k=${pieceKeys.init}`)).buffer(), box('ftyp', 32));
+  assert.equal((await live(`meta=1&k=${key.replace(/.$/, key.endsWith('0') ? '1' : '0')}`)).statusCode, 401);
+  assert.equal((await live(`e=1700&n=3&k=${key}`)).statusCode, 401);                // the view key itself opens no piece
+  assert.equal((await live(`e=1700&n=3&k=${pieceKeys.init}`)).statusCode, 401);     // nor does the key of another part
+  assert.equal((await live(`e=1700&n=33&k=${pieceKeys.piece}`)).statusCode, 401);   // or of another block
+  assert.equal((await live(`e=1701&n=3&k=${pieceKeys.piece}`)).statusCode, 401);    // or of another run
+  assert.equal((await live(`meta=1&k=${pieceKeys.piece}`)).statusCode, 401);
+
   // Nobody looks for 15 s: the Pi is told to stop, and pieces disappear after 30 s.
   currentMs += 16_000;
   assert.equal((await device('poll=1', '')).json().want, false);
   currentMs += 15_000;
   assert.equal((await live('e=1700&n=3', cookie)).statusCode, 404);
+
+  // Daily allowance (5 minutes here = 150 pieces of 2 s, counted once per 15 pieces).
+  const limited = mockRes();
+  await adminHandler(
+    {
+      method: 'PUT',
+      url: '/api/admin/settings',
+      headers: { origin: env.SITE_ORIGIN, cookie, 'x-admin-csrf': csrfToken },
+      body: JSON.stringify({ broadcast: { videoDailyMinutes: 5 } }),
+    },
+    limited
+  );
+  assert.equal(limited.json().broadcast.videoDailyMinutes, 5);
+  assert.equal(limited.json().broadcast.revision, saved.json().broadcast.revision);   // not a setting of the Pi
+  let last = null;
+  for (let n = 0; n < 150; n += 1) {
+    if (n % 5 === 0) await live('meta=1', cookie);        // somebody keeps watching
+    last = await device(`e=1800&n=${n}`, box('moof', 64), { 'x-codec': 'avc1.64001f', 'x-seg-seconds': '2' });
+    currentMs += 2000;
+    if (n < 149) assert.deepEqual(last.json(), { ok: true, want: true }, `piece ${n}`);
+  }
+  assert.deepEqual(last.json(), { ok: true, want: false, over: true });
+  const over = (await live('meta=1', cookie)).json();
+  assert.equal(over.over, true);
+  assert.equal(over.live, null);
+  assert.deepEqual((await device('poll=1', '')).json(), { ok: true, want: false, over: true });
+  // The next day it works again.
+  currentMs += 24 * 60 * 60 * 1000;
+  await live(`meta=1&k=${makeViewKey(env, currentMs)}`);   // (the admin login has expired by now; a viewer asks)
+  assert.deepEqual((await device('poll=1', '')).json(), { ok: true, want: true });
+});
+
+test('timetable: closed during lessons, open in breaks and the last minutes of a lesson', async () => {
+  // 2026-12-14 is a Monday. KST = UTC+9.
+  const kst = (h, m, s = 0) => Date.UTC(2026, 11, 14, h - 9, m, s);
+  let currentMs = kst(8, 30);
+  const store = new MemoryStore(() => currentMs);
+  const env = makeEnv({ CAMERA_ALWAYS_OPEN: 'false', ADMIN_USERNAME: 'shic-admin', ADMIN_PASSWORD_HASH: hashPassword('shic-secret-pass') });
+  const adminHandler = createAdminHandler({ store, env, now: () => currentMs });
+  const statusHandler = createStatusHandler({ store, env, now: () => currentMs });
+  const watchHandler = createWatchHandler({ store, env, now: () => currentMs });
+  const loginRes = mockRes();
+  await adminHandler(
+    {
+      method: 'POST',
+      url: '/api/admin/login',
+      headers: { origin: env.SITE_ORIGIN, 'x-forwarded-for': '198.51.100.12' },
+      body: JSON.stringify({ username: 'shic-admin', password: 'shic-secret-pass' }),
+    },
+    loginRes
+  );
+  const { csrfToken } = loginRes.json();
+  const cookie = loginRes.headers['set-cookie'].split(';')[0];
+  const save = async (body) => {
+    const res = mockRes();
+    await adminHandler(
+      { method: 'PUT', url: '/api/admin/settings', headers: { origin: env.SITE_ORIGIN, cookie, 'x-admin-csrf': csrfToken }, body: JSON.stringify(body) },
+      res
+    );
+    return res;
+  };
+  const status = async () => {
+    const res = mockRes();
+    await statusHandler({ method: 'GET', url: '/api/status', headers: {} }, res);
+    return res.json();
+  };
+
+  // Off by default; bad tables are refused.
+  assert.equal((await status()).open, true);
+  assert.equal((await save({ timetable: { enabled: true, periods: [] } })).statusCode, 400);
+  assert.equal((await save({ timetable: { periods: [{ start: '09:00', end: '08:50' }] } })).statusCode, 400);
+  assert.equal((await save({ timetable: { periods: [{ start: '09:00', end: '09:50' }, { start: '09:40', end: '10:30' }] } })).statusCode, 400);
+  assert.equal((await save({ timetable: { periods: [{ start: '09:00', end: '09:50', url: 'http://x' }] } })).statusCode, 400);
+  assert.equal((await save({ timetable: { leadMinutes: 45 } })).statusCode, 400);
+
+  const saved = await save({
+    timetable: { enabled: true, leadMinutes: 5, periods: [{ start: '10:00', end: '10:50' }, { start: '09:00', end: '09:50' }] },
+  });
+  assert.equal(saved.statusCode, 200);
+  assert.deepEqual(saved.json().timetable.periods, [{ start: '09:00', end: '09:50' }, { start: '10:00', end: '10:50' }]);
+
+  // 08:30 before the first lesson: open, and the next change is 09:00 sharp.
+  let now = await status();
+  assert.equal(now.open, true);
+  assert.equal(now.nextChangeAt, kst(9, 0));
+  assert.equal(now.serverNow, currentMs);
+
+  // 09:10 in class: closed (camera device off), nobody gets watch time, reopening at 09:45.
+  currentMs = kst(9, 10, 20);
+  now = await status();
+  assert.equal(now.open, false);
+  assert.equal(now.reason, 'in_class');
+  assert.equal(now.nextChangeAt, kst(9, 45));
+  const refused = mockRes();
+  await watchHandler({ method: 'POST', url: '/api/watch', headers: { origin: env.SITE_ORIGIN }, body: '{}' }, refused);
+  assert.equal(refused.statusCode, 403);
+  assert.equal(refused.json().reason, 'in_class');
+
+  // 09:44:59 still closed, 09:45 open (5 minutes before the end), break 09:50~10:00 open, 10:00 closed again.
+  const policy = saved.json().policy;
+  assert.equal(isOpenNow(policy, new Date(kst(9, 44, 59))).open, false);
+  assert.equal(isOpenNow(policy, new Date(kst(9, 45))).open, true);
+  assert.equal(isOpenNow(policy, new Date(kst(9, 55))).open, true);
+  assert.equal(nextChangeAt(policy, new Date(kst(9, 55))), kst(10, 0));
+  assert.equal(isOpenNow(policy, new Date(kst(10, 0))).reason, 'in_class');
+  // After the last lesson it stays open until closing time; the next change is past 17:00.
+  assert.equal(isOpenNow(policy, new Date(kst(12, 0))).open, true);
+  assert.equal(nextChangeAt(policy, new Date(kst(12, 0))), kst(17, 1));
+  // The camera power switch and holidays still win.
+  assert.equal(isOpenNow({ ...policy, cameraEnabled: false }, new Date(kst(9, 55))).reason, 'camera_off');
+  // Sunday: nothing changes within the horizon.
+  assert.equal(nextChangeAt(policy, new Date(Date.UTC(2026, 11, 13, 1, 0)), 120), null);
+});
+
+test('school only: watch time is granted by network address or position, never by anything else the page sends', async () => {
+  const currentMs = Date.UTC(2026, 11, 14, 1, 0, 0);
+  const store = new MemoryStore(() => currentMs);
+  const env = makeEnv({ ADMIN_USERNAME: 'shic-admin', ADMIN_PASSWORD_HASH: hashPassword('shic-secret-pass') });
+  const adminHandler = createAdminHandler({ store, env, now: () => currentMs });
+  const watchHandler = createWatchHandler({ store, env, now: () => currentMs });
+  const statusHandler = createStatusHandler({ store, env, now: () => currentMs });
+  const deviceHandler = createDeviceFrameHandler({ store, env, now: () => currentMs });
+  await deviceHandler(
+    { method: 'POST', url: '/api/device/frame', headers: { authorization: `Bearer ${env.BREAD_DEVICE_TOKEN}` }, body: SAMPLE_JPEG },
+    mockRes()
+  );
+  const loginRes = mockRes();
+  await adminHandler(
+    {
+      method: 'POST',
+      url: '/api/admin/login',
+      headers: { origin: env.SITE_ORIGIN, 'x-forwarded-for': '203.0.113.7' },
+      body: JSON.stringify({ username: 'shic-admin', password: 'shic-secret-pass' }),
+    },
+    loginRes
+  );
+  const { csrfToken } = loginRes.json();
+  const cookie = loginRes.headers['set-cookie'].split(';')[0];
+  const save = async (body) => {
+    const res = mockRes();
+    await adminHandler(
+      { method: 'PUT', url: '/api/admin/settings', headers: { origin: env.SITE_ORIGIN, cookie, 'x-admin-csrf': csrfToken }, body: JSON.stringify(body) },
+      res
+    );
+    return res;
+  };
+  const watch = async (address, body = '{}') => {
+    const res = mockRes();
+    await watchHandler(
+      { method: 'POST', url: '/api/watch', headers: { origin: env.SITE_ORIGIN, 'x-real-ip': address, 'x-forwarded-for': address }, body },
+      res
+    );
+    return res;
+  };
+
+  // The admin screen is told which address its own request came from, to register it.
+  const settings = mockRes();
+  await adminHandler({ method: 'GET', url: '/api/admin/settings', headers: { cookie, 'x-real-ip': '203.0.113.7' } }, settings);
+  assert.equal(settings.json().yourAddress, '203.0.113.7');
+  assert.equal(settings.json().access.mode, 'off');
+
+  // Off: anybody. The watch answer carries the key for pictures and video.
+  const open = await watch('198.51.100.50');
+  assert.equal(open.statusCode, 200);
+  assert.equal(checkViewKey(env, open.json().viewKey, currentMs), true);
+
+  // It cannot be switched on with nothing registered (nobody could watch), and only addresses are accepted.
+  assert.equal((await save({ access: { mode: 'network' } })).statusCode, 400);
+  assert.equal((await save({ access: { mode: 'network', networks: ['https://evil.example'] } })).statusCode, 400);
+  assert.equal((await save({ access: { mode: 'network', networks: ['10.0.0.0/8'] } })).statusCode, 400);
+  assert.equal((await save({ access: { mode: 'everyone', networks: ['203.0.113.7'] } })).statusCode, 400);
+  assert.equal((await save({ access: { mode: 'network_or_location', lat: 137, lng: 127 } })).statusCode, 400);
+
+  // Network only.
+  assert.equal((await save({ access: { mode: 'network', networks: ['203.0.113.7', '198.51.100.0/24'] } })).statusCode, 200);
+  const publicStatus = mockRes();
+  await statusHandler({ method: 'GET', url: '/api/status', headers: {} }, publicStatus);
+  assert.deepEqual(publicStatus.json().access, { mode: 'network' });       // the addresses are not published
+  assert.equal(JSON.stringify(publicStatus.json()).includes('203.0.113'), false);
+  assert.equal((await watch('203.0.113.7')).statusCode, 200);
+  assert.equal((await watch('198.51.100.200')).statusCode, 200);
+  const outside = await watch('192.0.2.44');
+  assert.equal(outside.statusCode, 403);
+  assert.deepEqual([outside.json().reason, outside.json().needLocation, 'viewKey' in outside.json()], ['outside', false, false]);
+  // A position does not help in this mode.
+  assert.equal((await watch('192.0.2.44', JSON.stringify({ lat: 37.5, lng: 127.0 }))).statusCode, 403);
+
+  // Network or position (school at 37.5, 127.0, 500 m).
+  assert.equal((await save({ access: { mode: 'network_or_location', lat: 37.5, lng: 127.0, radiusM: 500 } })).statusCode, 200);
+  const ask = await watch('192.0.2.44');
+  assert.equal(ask.statusCode, 403);
+  assert.equal(ask.json().needLocation, true);
+  assert.equal((await watch('192.0.2.44', JSON.stringify({ lat: 37.5021, lng: 127.0012, accuracy: 30 }))).statusCode, 200);
+  const far = await watch('192.0.2.45', JSON.stringify({ lat: 37.52, lng: 127.0, accuracy: 30 }));
+  assert.equal(far.statusCode, 403);
+  assert.equal(far.json().needLocation, false);
+  // A huge claimed inaccuracy does not widen the circle beyond 300 m.
+  assert.equal((await watch('192.0.2.46', JSON.stringify({ lat: 37.52, lng: 127.0, accuracy: 50000 }))).statusCode, 403);
+  // Anything other than a position is still refused.
+  assert.equal((await watch('192.0.2.47', JSON.stringify({ lat: 37.5, lng: 127.0, url: 'http://x' }))).statusCode, 400);
+  assert.equal((await watch('192.0.2.47', JSON.stringify({ lat: '37.5', lng: 127.0 }))).statusCode, 400);
+  assert.equal((await watch('192.0.2.47', JSON.stringify({ cameraUrl: 'http://x' }))).statusCode, 400);
 });
 
 test('standby: with the site closed the Pi only reports that it waits, and the admin screen is told', async () => {

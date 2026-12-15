@@ -1,4 +1,4 @@
-// H.264 영상 시제품의 관리자 전용 시험 화면.
+// H.264 영상의 관리자 전용 시험 화면(수치 확인용). 학생 화면의 재생기는 shopfront.js 에 있다.
 // 받는 곳은 같은 사이트의 /api/live 하나뿐이고, 번호(정수)만 보낸다. 주소를 입력받거나 저장하지 않는다.
 const $ = (selector) => document.querySelector(selector);
 const video = $('#liveVideo');
@@ -121,8 +121,9 @@ async function tick() {
     const { status, data } = await getJson('/api/live?meta=1');
     if (status === 401) { say('관리자 로그인이 필요합니다. 관리 화면에서 로그인한 뒤 다시 여세요.', 'error'); stopped = true; return; }
     if (!data.ok) { say('사이트에 닿지 못했습니다. 잠시 뒤 다시 시도합니다.', 'error'); return; }
-    if (!data.enabled) { say('영상 시험이 꺼져 있습니다. 관리 화면의 송출 설정에서 켠 뒤, 파이가 가져갈 때까지(최대 1분) 기다리세요.'); reset(); return; }
+    if (!data.enabled) { say('영상이 꺼져 있습니다. 관리 화면의 송출 설정에서 켠 뒤, 파이가 가져갈 때까지(최대 1분) 기다리세요.'); reset(); return; }
     const meta = data.live;
+    if (data.over) { say('오늘 영상 시간을 모두 썼습니다. 학생 화면은 사진으로 보입니다. 관리 화면에서 하루 영상 시간을 늘릴 수 있습니다.'); reset(); return; }
     if (!meta || data.ageMs > STALE_MS) { say('파이가 영상을 보내기를 기다리는 중입니다(보통 10초 안쪽).'); return; }
     lastMeta = meta;
     if (meta.epoch !== epoch && !(await open(meta))) return;

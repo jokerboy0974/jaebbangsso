@@ -12,6 +12,8 @@ import {
   sendJson,
 } from './_lib/policy.js';
 import { MIN_GRANT_SECONDS, dailyLeft, describe, saveSession, settleViewer, viewerKeys } from './_lib/watchSession.js';
+import { checkAccess, validCoords } from './_lib/access.js';
+import { makeViewKey } from './_lib/viewKey.js';
 
 export function createWatchHandler(deps = {}) {
   return async function handler(req, res) {
@@ -33,12 +35,22 @@ export function createWatchHandler(deps = {}) {
     } catch {
       return sendJson(res, 400, { ok: false, message: '잘못된 요청 본문입니다.' }, noStore);
     }
+    // The body is empty, or a position (numbers only) for the school-only check.
+    // A client can never name a camera, an address or a watch setting.
     const textBody = rawBody.toString('utf8').trim();
+    let coords = null;
     if (textBody.length > 0) {
       try {
         const parsed = JSON.parse(textBody);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.keys(parsed).length > 0) {
-          return sendJson(res, 400, { ok: false, message: '클라이언트는 시청 설정이나 주소를 지정할 수 없습니다.' }, noStore);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('shape');
+        const keys = Object.keys(parsed);
+        if (keys.length > 0) {
+          const onlyPosition = keys.every((key) => key === 'lat' || key === 'lng' || key === 'accuracy')
+            && keys.every((key) => typeof parsed[key] === 'number' && Number.isFinite(parsed[key]));
+          if (!onlyPosition || !validCoords(parsed)) {
+            return sendJson(res, 400, { ok: false, message: '클라이언트는 시청 설정이나 주소를 지정할 수 없습니다.' }, noStore);
+          }
+          coords = { lat: parsed.lat, lng: parsed.lng, accuracy: parsed.accuracy };
         }
       } catch {
         return sendJson(res, 400, { ok: false, message: '올바른 빈 JSON 요청만 허용됩니다.' }, noStore);
@@ -49,8 +61,20 @@ export function createWatchHandler(deps = {}) {
     const policy = await getPolicy(store, env);
     const { open, reason } = isOpenNow(policy, new Date(currentMs));
     if (!open) {
-      const msg = reason === 'camera_off' ? '카메라가 현재 꺼져 있어요.' : '지금은 재빵소 운영 시간이 아니에요.';
+      const msg = reason === 'camera_off' ? '카메라가 현재 꺼져 있어요.'
+        : reason === 'in_class' ? '수업 시간에는 카메라를 꺼 두어요.' : '지금은 재빵소 운영 시간이 아니에요.';
       return sendJson(res, 403, { ok: false, reason, message: msg }, noStore);
+    }
+
+    // School only (when the admin turned it on). The position is compared here and not kept.
+    const access = checkAccess(policy, req, coords);
+    if (!access.ok) {
+      return sendJson(
+        res,
+        403,
+        { ok: false, reason: 'outside', needLocation: Boolean(access.needLocation), message: '학교 안에서만 볼 수 있어요.' },
+        noStore
+      );
     }
 
     const cookies = parseCookies(req.headers?.cookie);
@@ -122,7 +146,13 @@ export function createWatchHandler(deps = {}) {
     return sendJson(
       res,
       200,
-      { ok: true, ...describe(session, policy, viewer.usedSeconds, currentMs), frameSeq: meta?.seq || 0 },
+      {
+        ok: true,
+        ...describe(session, policy, viewer.usedSeconds, currentMs),
+        frameSeq: meta?.seq || 0,
+        // Needed to fetch pictures and video; valid for two to three minutes.
+        viewKey: makeViewKey(env, currentMs),
+      },
       extraHeaders
     );
   };

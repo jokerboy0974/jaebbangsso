@@ -13,7 +13,26 @@ export const DEFAULT_POLICY = {
   staleSeconds: 90,
   pollIntervalMs: 2000,
   broadcast: null,
+  timetable: null,
+  access: null,
 };
+
+/**
+ * Class timetable. While it is enabled the site (and with it the Pi's camera device) is closed
+ * during lessons: a lesson runs from `start` until `leadMinutes` before its `end`. Breaks, lunch
+ * and the last minutes of each lesson stay open, inside the usual weekdays and opens~closes window.
+ */
+export const DEFAULT_TIMETABLE = { enabled: false, leadMinutes: 5, periods: [] };
+
+export function getTimetable(policy) {
+  const stored = policy && typeof policy.timetable === 'object' && policy.timetable ? policy.timetable : {};
+  const out = { ...DEFAULT_TIMETABLE };
+  for (const key of Object.keys(DEFAULT_TIMETABLE)) {
+    if (key in stored) out[key] = stored[key];
+  }
+  if (!Array.isArray(out.periods)) out.periods = [];
+  return out;
+}
 
 /**
  * Broadcast settings the Pi applies to what it uploads. They are not secret (the Pi reads
@@ -23,7 +42,8 @@ export const DEFAULT_POLICY = {
  */
 // `video`: H.264 live video prototype (admin-only preview). Off unless an admin turns it on.
 // `videoFps` / `videoKbps`: frame rate and target bitrate of that prototype video.
-export const DEFAULT_BROADCAST = { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, video: false, videoFps: 10, videoKbps: 300, revision: 0 };
+// `videoDailyMinutes`: how many minutes of video the Pi may send per day (the free plans cannot carry more).
+export const DEFAULT_BROADCAST = { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, video: false, videoFps: 15, videoKbps: 300, videoDailyMinutes: 60, revision: 0 };
 
 export function getBroadcast(policy) {
   const stored = policy && typeof policy.broadcast === 'object' && policy.broadcast ? policy.broadcast : {};
@@ -78,7 +98,32 @@ export function isOpenNow(policy, date = new Date()) {
   if (minutes < start || minutes > end) {
     return { open: false, reason: 'closed_hours' };
   }
+  const timetable = getTimetable(policy);
+  if (timetable.enabled) {
+    for (const period of timetable.periods) {
+      const lessonEnds = parseMinutes(period.end) - timetable.leadMinutes;
+      if (minutes >= parseMinutes(period.start) && minutes < lessonEnds) {
+        return { open: false, reason: 'in_class' };
+      }
+    }
+  }
   return { open: true, reason: 'open' };
+}
+
+/**
+ * The next moment (ms) at which the site opens or closes by the clock, or null if nothing
+ * changes within `horizonMinutes`. The Pi uses it to switch its camera at that minute instead of
+ * up to a minute late, and the visitor page uses it to say when the window opens again.
+ */
+export function nextChangeAt(policy, date = new Date(), horizonMinutes = 720) {
+  const nowMs = date.getTime();
+  const { open } = isOpenNow(policy, date);
+  const firstMinute = Math.floor(nowMs / 60000) + 1;
+  for (let step = 0; step < horizonMinutes; step += 1) {
+    const at = (firstMinute + step) * 60000;
+    if (isOpenNow(policy, new Date(at)).open !== open) return at;
+  }
+  return null;
 }
 
 export async function getPolicy(store, env = process.env) {

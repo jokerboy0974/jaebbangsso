@@ -1,5 +1,6 @@
 import { getStore } from './_lib/store.js';
-import { getBroadcast, getPolicy, isOpenNow, sendJson } from './_lib/policy.js';
+import { getBroadcast, getPolicy, isOpenNow, nextChangeAt, sendJson } from './_lib/policy.js';
+import { getAccess } from './_lib/access.js';
 
 export function createStatusHandler(deps = {}) {
   return async function handler(req, res) {
@@ -60,6 +61,12 @@ export function createStatusHandler(deps = {}) {
         },
         // What the Pi should apply to its uploads. No addresses, no credentials.
         broadcast: getBroadcast(policy),
+        // When the site opens or closes next by the clock (ms), and the server's own time, so the Pi
+        // can switch its camera at that minute and the page can say when the window opens again.
+        serverNow: currentMs,
+        nextChangeAt: nextChangeAt(policy, new Date(currentMs)),
+        // Whether watching is limited to the school; the registered addresses themselves are not sent.
+        access: { mode: getAccess(policy).mode },
       },
       {
         'Cache-Control': 'public, s-maxage=2, stale-while-revalidate=3',

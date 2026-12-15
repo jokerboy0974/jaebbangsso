@@ -29,6 +29,18 @@ const bcCropWhole = $('#bcCropWhole');
 const bcVideoInput = $('#bcVideo');
 const bcVideoFpsInput = $('#bcVideoFps');
 const bcVideoKbpsInput = $('#bcVideoKbps');
+const bcVideoDailyInput = $('#bcVideoDaily');
+const ttEnabledInput = $('#ttEnabled');
+const ttLeadInput = $('#ttLead');
+const ttList = $('#ttList');
+const ttError = $('#ttError');
+const acModeInput = $('#acMode');
+const acNetInput = $('#acNetInput');
+const acNetList = $('#acNetList');
+const acNetError = $('#acNetError');
+const acLatInput = $('#acLat');
+const acLngInput = $('#acLng');
+const acRadiusInput = $('#acRadius');
 const cropInputs = [$('#bcCropLeft'), $('#bcCropTop'), $('#bcCropWidth'), $('#bcCropHeight')];
 const cropGrid = $('#cropGrid');
 const cropError = $('#cropError');
@@ -251,7 +263,185 @@ const REASON_LABELS = {
   camera_off: '카메라 꺼짐 (관리자 수동 OFF)',
   closed_date: '휴교일 지정됨',
   closed_hours: '운영 시간/요일 외',
+  in_class: '수업 시간 (시간표에 따라 카메라 꺼짐)',
 };
+
+// ── 교시 시간표 ──
+let currentPeriods = [];       // [{ start: 'HH:MM', end: 'HH:MM' }]
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const minutesOf = (text) => Number(text.slice(0, 2)) * 60 + Number(text.slice(3));
+const textOf = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+
+// 적은 교시가 올바른지 본다. 올바르면 시작 순으로 늘어놓은 목록을 준다.
+function readTimetable() {
+  const lead = Number(ttLeadInput.value);
+  const periods = currentPeriods.map((period) => ({ start: period.start, end: period.end }));
+  for (const period of periods) {
+    if (!HHMM.test(period.start) || !HHMM.test(period.end)) return { ok: false, message: '교시의 시작과 끝 시각을 모두 적어 주세요.' };
+    if (minutesOf(period.start) >= minutesOf(period.end)) return { ok: false, message: '교시의 끝 시각은 시작 시각보다 늦어야 합니다.' };
+  }
+  periods.sort((a, b) => minutesOf(a.start) - minutesOf(b.start));
+  for (let i = 1; i < periods.length; i += 1) {
+    if (minutesOf(periods[i].start) < minutesOf(periods[i - 1].end)) return { ok: false, message: '교시 시간이 서로 겹칩니다.' };
+  }
+  if (ttEnabledInput.checked && periods.length === 0) return { ok: false, message: '시간표를 쓰려면 교시를 한 개 이상 적어 주세요.' };
+  return { ok: true, timetable: { enabled: ttEnabledInput.checked, leadMinutes: lead, periods } };
+}
+
+// 이 시간표대로면 언제 열리는지 글로 보여 준다(서버의 판단과 같은 규칙).
+function renderTimetablePreview() {
+  const preview = $('#ttPreview');
+  const choice = readTimetable();
+  ttError.hidden = choice.ok;
+  ttError.textContent = choice.ok ? '' : choice.message;
+  if (!choice.ok || !HHMM.test(opensInput.value) || !HHMM.test(closesInput.value)) { preview.textContent = ''; return; }
+  if (!choice.timetable.periods.length) { preview.textContent = '교시를 적으면 열리는 시간이 여기에 보입니다.'; return; }
+  const lead = Number.isInteger(choice.timetable.leadMinutes) ? choice.timetable.leadMinutes : 0;
+  const windows = [];
+  let from = minutesOf(opensInput.value);
+  const until = minutesOf(closesInput.value) + 1;
+  for (const period of choice.timetable.periods) {
+    const closeFrom = Math.max(from, minutesOf(period.start)), closeTo = Math.min(until, minutesOf(period.end) - lead);
+    if (closeTo <= closeFrom) continue;
+    if (closeFrom > from) windows.push(`${textOf(from)}~${textOf(closeFrom)}`);
+    from = closeTo;
+  }
+  if (from < until) windows.push(`${textOf(from)}~${textOf(until - 1)}`);
+  const alwaysOpen = Boolean(settingsForm.querySelector('input[name="mode"][value="always_open"]:checked'));
+  preview.textContent = alwaysOpen && ttEnabledInput.checked
+    ? '운영 방식이 「24시간 상시 공개」라서 시간표가 적용되지 않습니다. 「정규 시간표 운영」으로 바꿔야 수업 시간에 닫힙니다.'
+    : `${ttEnabledInput.checked ? '열리는 시간' : '켜면 열리는 시간'}: ${windows.join(', ') || '없음'}`;
+}
+
+function renderTimetable() {
+  ttList.replaceChildren();
+  if (!currentPeriods.length) {
+    const empty = document.createElement('li');
+    empty.className = 'tt-empty';
+    empty.textContent = '등록된 교시가 없습니다. 학교 시간표대로 교시를 추가하세요.';
+    ttList.appendChild(empty);
+  }
+  currentPeriods.forEach((period, index) => {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = `${index + 1}교시`;
+    const start = document.createElement('input');
+    start.type = 'time';
+    start.value = period.start;
+    start.setAttribute('aria-label', `${index + 1}교시 시작`);
+    start.addEventListener('input', () => { period.start = start.value; renderTimetablePreview(); });
+    const dash = document.createElement('span');
+    dash.textContent = '~';
+    const end = document.createElement('input');
+    end.type = 'time';
+    end.value = period.end;
+    end.setAttribute('aria-label', `${index + 1}교시 끝`);
+    end.addEventListener('input', () => { period.end = end.value; renderTimetablePreview(); });
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '삭제';
+    remove.setAttribute('aria-label', `${index + 1}교시 삭제`);
+    remove.addEventListener('click', () => { currentPeriods.splice(index, 1); renderTimetable(); });
+    li.append(name, start, dash, end, remove);
+    ttList.appendChild(li);
+  });
+  renderTimetablePreview();
+}
+
+function populateTimetable(timetable) {
+  const t = timetable || {};
+  ttEnabledInput.checked = Boolean(t.enabled);
+  ttLeadInput.value = String(t.leadMinutes ?? 5);
+  currentPeriods = Array.isArray(t.periods) ? t.periods.map((period) => ({ start: String(period.start), end: String(period.end) })) : [];
+  renderTimetable();
+}
+
+$('#ttAddBtn').addEventListener('click', () => {
+  if (currentPeriods.length >= 14) return;
+  // 앞 교시가 있으면 그 10분 뒤부터 50분으로 미리 채운다. 실제 시각은 고쳐 적는다.
+  const last = currentPeriods[currentPeriods.length - 1];
+  const from = last && HHMM.test(last.end) ? Math.min(minutesOf(last.end) + 10, 23 * 60) : NaN;
+  currentPeriods.push(Number.isFinite(from) ? { start: textOf(from), end: textOf(Math.min(from + 50, 23 * 60 + 59)) } : { start: '', end: '' });
+  renderTimetable();
+});
+ttEnabledInput.addEventListener('change', renderTimetablePreview);
+for (const radio of settingsForm.querySelectorAll('input[name="mode"]')) radio.addEventListener('change', renderTimetablePreview);
+ttLeadInput.addEventListener('input', renderTimetablePreview);
+opensInput.addEventListener('input', renderTimetablePreview);
+closesInput.addEventListener('input', renderTimetablePreview);
+
+// ── 학교 안에서만 보기 ──
+let currentNetworks = [];
+let myAddress = '';
+const NET_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}(\/(1[6-9]|2\d|3[0-2]))?$|^[0-9a-f:]{2,39}$/i;
+
+function renderNetworks() {
+  acNetList.replaceChildren();
+  if (!currentNetworks.length) {
+    const empty = document.createElement('li');
+    empty.className = 'date-empty';
+    empty.textContent = '등록된 주소가 없습니다.';
+    acNetList.appendChild(empty);
+  }
+  for (const entry of currentNetworks) {
+    const li = document.createElement('li');
+    li.className = 'date-chip';
+    const span = document.createElement('span');
+    span.textContent = entry === myAddress ? `${entry} (지금 이 접속)` : entry;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('aria-label', `${entry} 주소 삭제`);
+    btn.textContent = '×';
+    btn.addEventListener('click', () => { currentNetworks = currentNetworks.filter((item) => item !== entry); renderNetworks(); });
+    li.append(span, btn);
+    acNetList.appendChild(li);
+  }
+  $('#acMineText').textContent = myAddress
+    ? `지금 이 화면의 접속 주소: ${myAddress}${currentNetworks.includes(myAddress) ? ' (등록됨)' : ' (등록되지 않음)'}`
+    : '지금 접속 주소를 알 수 없습니다.';
+  $('#acAddMineBtn').disabled = !myAddress || currentNetworks.includes(myAddress);
+}
+
+function addNetwork(entry) {
+  const text = String(entry || '').trim().toLowerCase();
+  const fail = (message) => { acNetError.textContent = message; acNetError.hidden = false; };
+  if (!NET_RE.test(text)) { fail('203.0.113.7 또는 203.0.113.0/24 같은 형식으로 적어 주세요.'); return; }
+  if (currentNetworks.length >= 8) { fail('주소는 최대 8개까지 등록할 수 있습니다.'); return; }
+  acNetError.hidden = true;
+  if (!currentNetworks.includes(text)) currentNetworks.push(text);
+  acNetInput.value = '';
+  renderNetworks();
+}
+
+function populateAccess(access, address) {
+  const a = access || {};
+  myAddress = typeof address === 'string' ? address : myAddress;
+  acModeInput.value = ['off', 'network', 'network_or_location'].includes(a.mode) ? a.mode : 'off';
+  currentNetworks = Array.isArray(a.networks) ? a.networks.map(String) : [];
+  acLatInput.value = typeof a.lat === 'number' ? String(a.lat) : '';
+  acLngInput.value = typeof a.lng === 'number' ? String(a.lng) : '';
+  acRadiusInput.value = String(a.radiusM ?? 500);
+  acNetError.hidden = true;
+  renderNetworks();
+}
+
+$('#acAddBtn').addEventListener('click', () => addNetwork(acNetInput.value));
+acNetInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); addNetwork(acNetInput.value); } });
+$('#acAddMineBtn').addEventListener('click', () => addNetwork(myAddress));
+$('#acHereBtn').addEventListener('click', () => {
+  const text = $('#acHereText');
+  if (!navigator.geolocation) { text.textContent = '이 브라우저에서는 위치를 알 수 없습니다. 위도·경도를 직접 적어 주세요.'; return; }
+  text.textContent = '위치를 확인하는 중입니다…';
+  navigator.geolocation.getCurrentPosition(
+    (found) => {
+      acLatInput.value = found.coords.latitude.toFixed(5);
+      acLngInput.value = found.coords.longitude.toFixed(5);
+      text.textContent = `채웠습니다(오차 약 ${Math.round(found.coords.accuracy)} m). 저장을 눌러야 적용됩니다.`;
+    },
+    () => { text.textContent = '위치를 확인하지 못했습니다. 위치 사용을 허용하거나 위도·경도를 직접 적어 주세요.'; },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+  );
+});
 
 function ago(seconds) {
   return seconds < 90 ? `${seconds}초 전` : `${Math.round(seconds / 60)}분 전`;
@@ -260,7 +450,10 @@ function ago(seconds) {
 function renderLiveSummary(data) {
   const pill = $('#liveOpenPill');
   pill.textContent = data.open ? '공개 중' : '비공개';
-  $('#statusReasonText').textContent = REASON_LABELS[data.reason] || data.reason || '-';
+  const changes = Number.isFinite(data.nextChangeAt)
+    ? ` · ${new Date(data.nextChangeAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}에 ${data.open ? '닫힘' : '열림'}`
+    : '';
+  $('#statusReasonText').textContent = `${REASON_LABELS[data.reason] || data.reason || '-'}${changes}`;
 
   const dev = data.device || {};
   if (!data.open) {
@@ -345,8 +538,9 @@ function populateBroadcast(broadcast) {
   bcThresholdInput.value = String(b.threshold ?? 3);
   setCropInputs(Array.isArray(b.crop) ? b.crop : null);
   bcVideoInput.checked = Boolean(b.video);
-  bcVideoFpsInput.value = String(b.videoFps ?? 10);
+  bcVideoFpsInput.value = String(b.videoFps ?? 15);
   bcVideoKbpsInput.value = String(b.videoKbps ?? 300);
+  bcVideoDailyInput.value = String(b.videoDailyMinutes ?? 60);
 }
 
 function renderBroadcastState(data) {
@@ -477,6 +671,8 @@ async function loadSettings() {
   }
   populatePolicyForm(data.policy);
   populateBroadcast(data.broadcast);
+  populateTimetable(data.timetable);
+  populateAccess(data.access, data.yourAddress);
   renderLiveSummary(data);
   renderBroadcastState(data);
 }
@@ -609,6 +805,22 @@ settingsForm.addEventListener('submit', async (event) => {
     return;
   }
 
+  const timetableChoice = readTimetable();
+  if (!timetableChoice.ok) {
+    $('#timetableBox').open = true;
+    renderTimetablePreview();
+    ttList.scrollIntoView({ block: 'center' });
+    return;
+  }
+  const hasPlace = acLatInput.value.trim() !== '' && acLngInput.value.trim() !== '';
+  const accessChoice = {
+    mode: acModeInput.value,
+    networks: currentNetworks,
+    lat: hasPlace ? Number(acLatInput.value) : null,
+    lng: hasPlace ? Number(acLngInput.value) : null,
+    radiusM: Number(acRadiusInput.value),
+  };
+
   const modeRadio = settingsForm.querySelector('input[name="mode"]:checked');
   const weekdays = [...settingsForm.querySelectorAll('input[name="weekdays"]:checked')]
     .map((el) => Number(el.value))
@@ -635,7 +847,10 @@ settingsForm.addEventListener('submit', async (event) => {
       video: bcVideoInput.checked,
       videoFps: Number(bcVideoFpsInput.value),
       videoKbps: Number(bcVideoKbpsInput.value),
+      videoDailyMinutes: Number(bcVideoDailyInput.value),
     },
+    timetable: timetableChoice.timetable,
+    access: accessChoice,
   };
 
   const saveBtn = $('#saveSettingsBtn');
@@ -654,6 +869,8 @@ settingsForm.addEventListener('submit', async (event) => {
     }
     if (!response.ok || !data.ok) {
       setBannerStatus(saveStatus, data.message || '설정을 저장하지 못했습니다.');
+      if (/접속 제한|네트워크 주소|학교 위치|반경/.test(data.message || '')) $('#accessBox').open = true;
+      if (/교시|시간표/.test(data.message || '')) $('#timetableBox').open = true;
       return;
     }
     populatePolicyForm(data.policy);

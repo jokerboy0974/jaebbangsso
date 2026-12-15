@@ -2,12 +2,15 @@ import { getStore } from '../_lib/store.js';
 import {
   getBroadcast,
   getPolicy,
+  getTimetable,
   isOpenNow,
   isSameOrigin,
+  nextChangeAt,
   readRawBody,
   safeEqual,
   sendJson,
 } from '../_lib/policy.js';
+import { clientAddress, getAccess } from '../_lib/access.js';
 import {
   ADMIN_LOGIN_MAX_FAILS,
   ADMIN_LOGIN_WINDOW_SECONDS,
@@ -258,7 +261,20 @@ export function createAdminHandler(deps = {}) {
         return sendJson(
           res,
           200,
-          { ok: true, policy, broadcast: getBroadcast(policy), open, reason, envOverrides, device },
+          {
+            ok: true,
+            policy,
+            broadcast: getBroadcast(policy),
+            timetable: getTimetable(policy),
+            access: getAccess(policy),
+            // The address this admin's request came from: on school Wi-Fi it is the school's address.
+            yourAddress: clientAddress(req),
+            nextChangeAt: nextChangeAt(policy, new Date(currentMs)),
+            open,
+            reason,
+            envOverrides,
+            device,
+          },
           NO_STORE
         );
       }
@@ -294,7 +310,12 @@ export function createAdminHandler(deps = {}) {
         await store.set('jb:settings', JSON.stringify(validation.settings));
         const policy = await getPolicy(store, env);
         const { open, reason } = isOpenNow(policy, new Date(now()));
-        return sendJson(res, 200, { ok: true, policy, broadcast: getBroadcast(policy), open, reason }, NO_STORE);
+        return sendJson(
+          res,
+          200,
+          { ok: true, policy, broadcast: getBroadcast(policy), timetable: getTimetable(policy), access: getAccess(policy), open, reason },
+          NO_STORE
+        );
       }
 
       return sendJson(res, 405, { ok: false, message: 'Method Not Allowed' }, NO_STORE);
