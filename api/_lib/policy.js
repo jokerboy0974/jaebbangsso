@@ -12,7 +12,25 @@ export const DEFAULT_POLICY = {
   cooldownSeconds: 30,
   staleSeconds: 90,
   pollIntervalMs: 2000,
+  broadcast: null,
 };
+
+/**
+ * Broadcast settings the Pi applies to what it uploads. They are not secret (the Pi reads
+ * them from the public status), and they never contain an address or a credential.
+ * `revision` is 0 until an admin saves them once; the Pi leaves its own settings alone until then.
+ * `crop` is [left, top, width, height] in percent of the full camera picture, or null.
+ */
+export const DEFAULT_BROADCAST = { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, revision: 0 };
+
+export function getBroadcast(policy) {
+  const stored = policy && typeof policy.broadcast === 'object' && policy.broadcast ? policy.broadcast : {};
+  const out = { ...DEFAULT_BROADCAST };
+  for (const key of Object.keys(DEFAULT_BROADCAST)) {
+    if (key in stored) out[key] = stored[key];
+  }
+  return out;
+}
 
 export function safeEqual(a, b) {
   const bufA = Buffer.from(String(a || ''), 'utf8');

@@ -458,3 +458,113 @@ test('admin login, CSRF protection, settings validation, status sync, and logout
   await adminHandler({ method: 'GET', url: '/api/admin/settings', headers: { cookie: cookieHeader } }, afterLogout);
   assert.equal(afterLogout.statusCode, 401);
 });
+
+test('broadcast settings: validated by the server, handed to the Pi through status, applied revision reported', async () => {
+  let currentMs = Date.UTC(2026, 11, 14, 1, 0, 0);
+  const store = new MemoryStore(() => currentMs);
+  const env = makeEnv({ ADMIN_USERNAME: 'shic-admin', ADMIN_PASSWORD_HASH: hashPassword('shic-secret-pass') });
+  const adminHandler = createAdminHandler({ store, env, now: () => currentMs });
+  const statusHandler = createStatusHandler({ store, env, now: () => currentMs });
+  const deviceHandler = createDeviceFrameHandler({ store, env, now: () => currentMs });
+
+  const loginRes = mockRes();
+  await adminHandler(
+    {
+      method: 'POST',
+      url: '/api/admin/login',
+      headers: { origin: env.SITE_ORIGIN, 'x-forwarded-for': '198.51.100.9' },
+      body: JSON.stringify({ username: 'shic-admin', password: 'shic-secret-pass' }),
+    },
+    loginRes
+  );
+  const { csrfToken } = loginRes.json();
+  const cookie = loginRes.headers['set-cookie'].split(';')[0];
+  const put = async (body) => {
+    const res = mockRes();
+    await adminHandler(
+      {
+        method: 'PUT',
+        url: '/api/admin/settings',
+        headers: { origin: env.SITE_ORIGIN, cookie, 'x-admin-csrf': csrfToken },
+        body: JSON.stringify(body),
+      },
+      res
+    );
+    return res;
+  };
+  const status = async () => {
+    const res = mockRes();
+    await statusHandler({ method: 'GET', url: '/api/status', headers: {} }, res);
+    return res.json();
+  };
+
+  // Until an admin saves them, revision is 0: the Pi keeps its own settings.
+  assert.deepEqual((await status()).broadcast, { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, revision: 0 });
+
+  // Out-of-range values, unknown keys, a client-supplied revision and anything address-like are refused.
+  for (const bad of [
+    { height: 2000 },
+    { quality: 10 },
+    { intervalSeconds: 0 },
+    { threshold: 0 },
+    { crop: [0, 0, 5, 50] },
+    { crop: [60, 0, 50, 50] },
+    { crop: [0, 0, 50] },
+    { revision: 5 },
+    { url: 'https://evil.example/' },
+    'https://evil.example/',
+  ]) {
+    assert.equal((await put({ broadcast: bad })).statusCode, 400);
+  }
+  assert.equal((await status()).broadcast.revision, 0);
+
+  // A real change moves the revision; saving the same values again does not.
+  const saved = await put({ broadcast: { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50] } });
+  assert.equal(saved.statusCode, 200);
+  const first = saved.json().broadcast;
+  assert.equal(first.revision, currentMs);
+  assert.deepEqual((await status()).broadcast, { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50], revision: currentMs });
+
+  currentMs += 60_000;
+  const again = await put({ broadcast: { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50] } });
+  assert.equal(again.json().broadcast.revision, first.revision);
+
+  // Other settings can be saved without touching the broadcast part, and the whole picture means "no crop".
+  const other = await put({ cooldownSeconds: 10 });
+  assert.equal(other.json().broadcast.revision, first.revision);
+  const whole = await put({ broadcast: { crop: [0, 0, 100, 100] } });
+  assert.equal(whole.json().broadcast.crop, null);
+  assert.equal(whole.json().broadcast.revision, currentMs);
+  assert.equal(whole.json().broadcast.height, 480);
+
+  // The Pi reports which revision it runs with; the admin screen sees it.
+  const upload = mockRes();
+  await deviceHandler(
+    {
+      method: 'POST',
+      url: '/api/device/frame',
+      headers: { authorization: `Bearer ${env.BREAD_DEVICE_TOKEN}`, 'x-broadcast-applied': String(first.revision) },
+      body: SAMPLE_JPEG,
+    },
+    upload
+  );
+  assert.equal(upload.statusCode, 200);
+  const view = async () => {
+    const res = mockRes();
+    await adminHandler({ method: 'GET', url: '/api/admin/settings', headers: { cookie } }, res);
+    return res.json();
+  };
+  assert.equal((await view()).device.broadcastApplied, first.revision);
+  const beat = mockRes();
+  await deviceHandler(
+    {
+      method: 'POST',
+      url: '/api/device/frame?heartbeat=1',
+      headers: { authorization: `Bearer ${env.BREAD_DEVICE_TOKEN}`, 'x-broadcast-applied': String(currentMs) },
+      body: '{}',
+    },
+    beat
+  );
+  assert.equal((await view()).device.broadcastApplied, currentMs);
+  assert.equal((await view()).broadcast.revision, currentMs);
+});

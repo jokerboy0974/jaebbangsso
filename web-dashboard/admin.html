@@ -306,6 +306,114 @@
         </div>
       </details>
 
+      <details class="advanced-box" id="broadcastBox">
+        <summary>송출 설정 (파이가 올리는 사진의 화질 · 간격 · 영역)</summary>
+        <p class="hint broadcast-note">저장하면 파이가 1분 안에 가져가 적용합니다. 방송을 멈추려면 위의 카메라 공개 전원을 끄세요.</p>
+        <p class="broadcast-applied" id="broadcastAppliedText" role="status">-</p>
+        <div class="advanced-grid">
+          <div class="field">
+            <label for="bcHeight">영상 높이 (240~1080)</label>
+            <span id="bcHeight-hint" class="hint">세로 픽셀 수. 낮추면 사진이 작아져 데이터를 덜 씁니다.</span>
+            <input
+              type="number"
+              id="bcHeight"
+              name="bcHeight"
+              min="240"
+              max="1080"
+              step="1"
+              inputmode="decimal"
+              required
+              aria-invalid="false"
+              aria-describedby="bcHeight-hint"
+              data-error="bcHeight-error"
+            >
+            <div id="bcHeight-error" class="error-msg">
+              <span role="img" aria-label="오류">❌</span> 240~1080 사이의 정수를 입력하세요.
+            </div>
+          </div>
+          <div class="field">
+            <label for="bcQuality">사진 품질 (30~95)</label>
+            <span id="bcQuality-hint" class="hint">JPEG 품질. 기본 70.</span>
+            <input
+              type="number"
+              id="bcQuality"
+              name="bcQuality"
+              min="30"
+              max="95"
+              step="1"
+              inputmode="decimal"
+              required
+              aria-invalid="false"
+              aria-describedby="bcQuality-hint"
+              data-error="bcQuality-error"
+            >
+            <div id="bcQuality-error" class="error-msg">
+              <span role="img" aria-label="오류">❌</span> 30~95 사이의 정수를 입력하세요.
+            </div>
+          </div>
+          <div class="field">
+            <label for="bcInterval">사진 간격 (1~60초)</label>
+            <span id="bcInterval-hint" class="hint">화면이 계속 바뀌어도 이 간격보다 자주 올리지 않습니다. 기본 2초.</span>
+            <input
+              type="number"
+              id="bcInterval"
+              name="bcInterval"
+              min="1"
+              max="60"
+              step="1"
+              inputmode="decimal"
+              required
+              aria-invalid="false"
+              aria-describedby="bcInterval-hint"
+              data-error="bcInterval-error"
+            >
+            <div id="bcInterval-error" class="error-msg">
+              <span role="img" aria-label="오류">❌</span> 1~60 사이의 정수를 입력하세요.
+            </div>
+          </div>
+          <div class="field">
+            <label for="bcThreshold">변화 기준 (0.5~20)</label>
+            <span id="bcThreshold-hint" class="hint">이만큼 달라져야 새 사진을 올립니다. 낮출수록 자주 올립니다. 기본 3.</span>
+            <input
+              type="number"
+              id="bcThreshold"
+              name="bcThreshold"
+              min="0.5"
+              max="20"
+              step="0.5"
+              inputmode="decimal"
+              required
+              aria-invalid="false"
+              aria-describedby="bcThreshold-hint"
+              data-error="bcThreshold-error"
+            >
+            <div id="bcThreshold-error" class="error-msg">
+              <span role="img" aria-label="오류">❌</span> 0.5~20 사이의 숫자를 0.5 단위로 입력하세요.
+            </div>
+          </div>
+        </div>
+
+        <fieldset class="fieldset" id="cropFieldset">
+          <legend>내보낼 영역</legend>
+          <label class="crop-whole">
+            <input type="checkbox" id="bcCropWhole" checked>
+            <span>카메라 화면 전체를 내보내기</span>
+          </label>
+          <div class="crop-grid" id="cropGrid">
+            <label>왼쪽 %<input type="number" id="bcCropLeft" min="0" max="90" step="1" inputmode="numeric" value="0"></label>
+            <label>위 %<input type="number" id="bcCropTop" min="0" max="90" step="1" inputmode="numeric" value="0"></label>
+            <label>너비 %<input type="number" id="bcCropWidth" min="10" max="100" step="1" inputmode="numeric" value="100"></label>
+            <label>높이 %<input type="number" id="bcCropHeight" min="10" max="100" step="1" inputmode="numeric" value="100"></label>
+          </div>
+          <p id="cropError" class="crop-error" role="alert" hidden>영역은 너비와 높이가 10% 이상이고 화면 안에 있어야 합니다.</p>
+          <div class="crop-preview" id="cropPreview" hidden>
+            <img id="cropImage" alt="파이가 마지막으로 올린 사진">
+            <div class="crop-box" id="cropBox" hidden></div>
+          </div>
+          <p class="hint" id="cropHint"></p>
+        </fieldset>
+      </details>
+
       <div class="admin-actions">
         <button type="submit" class="btn solid" id="saveSettingsBtn">설정 저장</button>
       </div>

@@ -1,5 +1,6 @@
 import { getStore } from '../_lib/store.js';
 import {
+  getBroadcast,
   getPolicy,
   isOpenNow,
   isSameOrigin,
@@ -76,6 +77,10 @@ async function readDeviceSummary(store, currentMs, staleSeconds) {
       ageSeconds,
       stale,
       sample: Boolean(meta?.sample),
+      width: meta?.width || 0,
+      height: meta?.height || 0,
+      bytes: meta?.bytes || 0,
+      broadcastApplied: Number.isSafeInteger(meta?.broadcastApplied) ? meta.broadcastApplied : null,
       filledCount: typeof inv?.filledCount === 'number' ? inv.filledCount : null,
       totalSlots: typeof inv?.totalSlots === 'number' ? inv.totalSlots : null,
     };
@@ -245,7 +250,7 @@ export function createAdminHandler(deps = {}) {
         return sendJson(
           res,
           200,
-          { ok: true, policy, open, reason, envOverrides, device },
+          { ok: true, policy, broadcast: getBroadcast(policy), open, reason, envOverrides, device },
           NO_STORE
         );
       }
@@ -273,7 +278,7 @@ export function createAdminHandler(deps = {}) {
         }
 
         const currentPolicy = await getPolicy(store, env);
-        const validation = validateSettingsPayload(body, currentPolicy);
+        const validation = validateSettingsPayload(body, currentPolicy, now());
         if (!validation.ok) {
           return sendJson(res, 400, { ok: false, message: validation.message }, NO_STORE);
         }
@@ -281,7 +286,7 @@ export function createAdminHandler(deps = {}) {
         await store.set('jb:settings', JSON.stringify(validation.settings));
         const policy = await getPolicy(store, env);
         const { open, reason } = isOpenNow(policy, new Date(now()));
-        return sendJson(res, 200, { ok: true, policy, open, reason }, NO_STORE);
+        return sendJson(res, 200, { ok: true, policy, broadcast: getBroadcast(policy), open, reason }, NO_STORE);
       }
 
       return sendJson(res, 405, { ok: false, message: 'Method Not Allowed' }, NO_STORE);

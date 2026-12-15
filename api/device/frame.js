@@ -61,6 +61,9 @@ export function createDeviceFrameHandler(deps = {}) {
     const capturedAtHeader = Number(req.headers?.['x-captured-at']);
     const capturedAt = Number.isFinite(capturedAtHeader) && capturedAtHeader > 0 ? capturedAtHeader : currentMs;
     const inventory = parseInventoryHeader(req.headers?.['x-bread-inventory']);
+    // Which revision of the admin's broadcast settings the Pi is running with (0: none yet).
+    const appliedHeader = Number(req.headers?.['x-broadcast-applied']);
+    const broadcastApplied = Number.isSafeInteger(appliedHeader) && appliedHeader >= 0 ? appliedHeader : null;
 
     if (isHeartbeat) {
       const rawMeta = await store.get('jb:latest_meta');
@@ -71,6 +74,7 @@ export function createDeviceFrameHandler(deps = {}) {
         const meta = JSON.parse(rawMeta);
         meta.lastSeenAt = currentMs;
         if (inventory) meta.inventory = inventory;
+        if (broadcastApplied !== null) meta.broadcastApplied = broadcastApplied;
         await store.set('jb:latest_meta', JSON.stringify(meta), { ex: FRAME_TTL_SECONDS });
         await store.expire(`jb:frame:${meta.seq}`, FRAME_TTL_SECONDS);
         return sendJson(res, 200, { ok: true, heartbeat: true, seq: meta.seq }, noStore);
@@ -104,6 +108,7 @@ export function createDeviceFrameHandler(deps = {}) {
       sample,
       bytes: body.length,
       inventory,
+      broadcastApplied,
     };
 
     await store.set(`jb:frame:${seq}`, body.toString('base64'), { ex: FRAME_TTL_SECONDS });

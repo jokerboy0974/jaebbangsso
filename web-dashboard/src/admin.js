@@ -21,7 +21,22 @@ const watchSecondsInput = $('#watchSecondsInput');
 const dailySecondsInput = $('#dailySecondsInput');
 const cooldownSecondsInput = $('#cooldownSecondsInput');
 
+const bcHeightInput = $('#bcHeight');
+const bcQualityInput = $('#bcQuality');
+const bcIntervalInput = $('#bcInterval');
+const bcThresholdInput = $('#bcThreshold');
+const bcCropWhole = $('#bcCropWhole');
+const cropInputs = [$('#bcCropLeft'), $('#bcCropTop'), $('#bcCropWidth'), $('#bcCropHeight')];
+const cropGrid = $('#cropGrid');
+const cropError = $('#cropError');
+const cropPreview = $('#cropPreview');
+const cropImage = $('#cropImage');
+const cropBox = $('#cropBox');
+const cropHint = $('#cropHint');
+const broadcastAppliedText = $('#broadcastAppliedText');
+
 let csrfToken = '';
+let photoIsWhole = false;     // 지금 보이는 사진이 카메라 화면 전체인지(그래야 그 위에서 영역을 고를 수 있다)
 let currentClosedDates = [];
 let currentPolicyExtras = { staleSeconds: 90, pollIntervalMs: 2000 };
 
@@ -273,6 +288,122 @@ function renderLiveSummary(data) {
   }
 }
 
+// ── 송출 설정 ──
+// 영역은 카메라 화면 전체에 대한 % 네 개(왼쪽, 위, 너비, 높이)다. 주소나 비밀값은 다루지 않는다.
+function readCrop() {
+  if (bcCropWhole.checked) return { ok: true, crop: null };
+  const [left, top, width, height] = cropInputs.map((el) => Number(el.value));
+  const whole = [left, top, width, height].every(Number.isInteger);
+  if (!whole || left < 0 || top < 0 || width < 10 || height < 10 || left + width > 100 || top + height > 100) {
+    return { ok: false, crop: null };
+  }
+  return { ok: true, crop: [left, top, width, height] };
+}
+
+function renderCrop() {
+  const whole = bcCropWhole.checked;
+  for (const el of cropInputs) el.disabled = whole;
+  cropGrid.setAttribute('aria-disabled', String(whole));
+  const { ok, crop } = readCrop();
+  cropError.hidden = ok;
+  const showBox = photoIsWhole && ok && crop !== null && !cropPreview.hidden;
+  cropBox.hidden = !showBox;
+  if (showBox) {
+    const [left, top, width, height] = crop;
+    cropBox.style.left = `${left}%`;
+    cropBox.style.top = `${top}%`;
+    cropBox.style.width = `${width}%`;
+    cropBox.style.height = `${height}%`;
+  }
+}
+
+function setCropInputs(crop) {
+  bcCropWhole.checked = !crop;
+  const values = crop || [0, 0, 100, 100];
+  cropInputs.forEach((el, index) => { el.value = String(values[index]); });
+  renderCrop();
+}
+
+function populateBroadcast(broadcast) {
+  const b = broadcast || {};
+  bcHeightInput.value = String(b.height ?? 720);
+  bcQualityInput.value = String(b.quality ?? 70);
+  bcIntervalInput.value = String(b.intervalSeconds ?? 2);
+  bcThresholdInput.value = String(b.threshold ?? 3);
+  setCropInputs(Array.isArray(b.crop) ? b.crop : null);
+}
+
+function renderBroadcastState(data) {
+  const broadcast = data.broadcast || {};
+  const dev = data.device || {};
+  const revision = Number(broadcast.revision) || 0;
+  const applied = dev.broadcastApplied;
+  let text;
+  let state = 'pending';
+  if (!revision) {
+    text = '아직 저장한 송출 설정이 없습니다. 파이는 자체 설정으로 올리고 있습니다.';
+  } else if (applied === revision) {
+    text = `파이에 적용됨 · 지금 올라오는 사진 ${dev.width || '?'}×${dev.height || '?'}${dev.bytes ? ` · 약 ${Math.round(dev.bytes / 1024)} KB` : ''}`;
+    state = 'applied';
+  } else if (applied === null || applied === undefined) {
+    text = '파이가 적용 여부를 알려 주지 않습니다. 파이의 프로그램이 예전 판이면 새 판으로 바꿔야 적용됩니다.';
+  } else {
+    text = '저장됨 · 파이가 가져가기를 기다리는 중입니다(최대 1분, 파이가 꺼져 있으면 켜질 때).';
+  }
+  broadcastAppliedText.textContent = text;
+  broadcastAppliedText.dataset.state = state;
+
+  // 지금 사진이 화면 전체일 때만 그 위에서 영역을 끌어서 고를 수 있다.
+  photoIsWhole = Boolean(revision) && applied === revision && !Array.isArray(broadcast.crop);
+  const canShow = Boolean(data.open && dev.hasFrame && dev.frameSeq);
+  if (canShow) {
+    const src = `/api/frame?v=${encodeURIComponent(Number(dev.frameSeq) || 0)}`;
+    if (cropImage.getAttribute('src') !== src) cropImage.src = src;
+    cropPreview.hidden = false;
+  } else {
+    cropPreview.hidden = true;
+  }
+  cropPreview.dataset.drag = String(photoIsWhole && canShow);
+  if (!canShow) cropHint.textContent = '공개 중이고 파이가 사진을 올리고 있을 때 미리보기가 나옵니다. 숫자로는 언제든 정할 수 있습니다.';
+  else if (photoIsWhole) cropHint.textContent = '사진 위를 끌어서 영역을 고를 수 있습니다. 저장해야 적용됩니다.';
+  else cropHint.textContent = '지금 사진은 화면 전체가 아닐 수 있습니다. 끌어서 고르려면 "카메라 화면 전체를 내보내기"로 저장하고, 파이에 적용된 뒤 다시 고르세요.';
+  renderCrop();
+}
+
+cropImage.addEventListener('error', () => { cropPreview.hidden = true; renderCrop(); });
+bcCropWhole.addEventListener('change', renderCrop);
+for (const el of cropInputs) el.addEventListener('input', renderCrop);
+
+// 사진 위에서 끌어 영역 고르기
+let dragFrom = null;
+const pointPercent = (event) => {
+  const rect = cropPreview.getBoundingClientRect();
+  const clamp = (value) => Math.min(100, Math.max(0, value));
+  return [clamp(((event.clientX - rect.left) / rect.width) * 100), clamp(((event.clientY - rect.top) / rect.height) * 100)];
+};
+const dragTo = (event) => {
+  const [x, y] = pointPercent(event);
+  const left = Math.round(Math.min(dragFrom[0], x));
+  const top = Math.round(Math.min(dragFrom[1], y));
+  const width = Math.min(100 - left, Math.max(10, Math.round(Math.abs(x - dragFrom[0]))));
+  const height = Math.min(100 - top, Math.max(10, Math.round(Math.abs(y - dragFrom[1]))));
+  setCropInputs([Math.min(left, 90), Math.min(top, 90), width, height]);
+};
+cropPreview.addEventListener('pointerdown', (event) => {
+  if (cropPreview.dataset.drag !== 'true') return;
+  dragFrom = pointPercent(event);
+  cropPreview.setPointerCapture(event.pointerId);
+  event.preventDefault();
+});
+cropPreview.addEventListener('pointermove', (event) => { if (dragFrom) dragTo(event); });
+const endDrag = (event) => {
+  if (!dragFrom) return;
+  dragTo(event);
+  dragFrom = null;
+};
+cropPreview.addEventListener('pointerup', endDrag);
+cropPreview.addEventListener('pointercancel', () => { dragFrom = null; });
+
 function populatePolicyForm(policy) {
   cameraEnabledInput.checked = Boolean(policy.cameraEnabled);
   cameraEnabledLabel.textContent = cameraEnabledInput.checked ? '켜짐' : '꺼짐';
@@ -329,7 +460,9 @@ async function loadSettings() {
     return;
   }
   populatePolicyForm(data.policy);
+  populateBroadcast(data.broadcast);
   renderLiveSummary(data);
+  renderBroadcastState(data);
 }
 
 async function checkSession() {
@@ -446,7 +579,17 @@ settingsForm.addEventListener('submit', async (event) => {
 
   if (!settingsForm.checkValidity()) {
     const firstInvalid = settingsForm.querySelector(':invalid');
+    const box = firstInvalid && firstInvalid.closest('details');
+    if (box) box.open = true;                      // 접힌 칸 안의 잘못된 값도 보이게 한다
     if (firstInvalid) firstInvalid.focus();
+    return;
+  }
+
+  const cropChoice = readCrop();
+  if (!cropChoice.ok) {
+    $('#broadcastBox').open = true;
+    renderCrop();
+    cropInputs[2].focus();
     return;
   }
 
@@ -467,6 +610,13 @@ settingsForm.addEventListener('submit', async (event) => {
     cooldownSeconds: Number(cooldownSecondsInput.value),
     staleSeconds: currentPolicyExtras.staleSeconds,
     pollIntervalMs: currentPolicyExtras.pollIntervalMs,
+    broadcast: {
+      height: Number(bcHeightInput.value),
+      quality: Number(bcQualityInput.value),
+      intervalSeconds: Number(bcIntervalInput.value),
+      threshold: Number(bcThresholdInput.value),
+      crop: cropChoice.crop,
+    },
   };
 
   const saveBtn = $('#saveSettingsBtn');

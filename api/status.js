@@ -1,5 +1,5 @@
 import { getStore } from './_lib/store.js';
-import { getPolicy, isOpenNow, sendJson } from './_lib/policy.js';
+import { getBroadcast, getPolicy, isOpenNow, sendJson } from './_lib/policy.js';
 
 export function createStatusHandler(deps = {}) {
   return async function handler(req, res) {
@@ -58,6 +58,8 @@ export function createStatusHandler(deps = {}) {
           staleSeconds: policy.staleSeconds,
           pollIntervalMs: policy.pollIntervalMs,
         },
+        // What the Pi should apply to its uploads. No addresses, no credentials.
+        broadcast: getBroadcast(policy),
       },
       {
         'Cache-Control': 'public, s-maxage=2, stale-while-revalidate=3',

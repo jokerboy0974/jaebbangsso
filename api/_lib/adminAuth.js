@@ -1,5 +1,5 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { DEFAULT_POLICY, parseCookies, safeEqual } from './policy.js';
+import { DEFAULT_POLICY, getBroadcast, parseCookies, safeEqual } from './policy.js';
 
 export const ADMIN_COOKIE_NAME = 'jb_admin';
 export const ADMIN_SESSION_TTL_SECONDS = 8 * 60 * 60;
@@ -19,7 +19,51 @@ export const ALLOWED_SETTINGS_KEYS = new Set([
   'cooldownSeconds',
   'staleSeconds',
   'pollIntervalMs',
+  'broadcast',
 ]);
+
+const BROADCAST_INT_RANGES = [
+  ['height', 240, 1080, '영상 높이는 240~1080 정수여야 합니다.'],
+  ['quality', 30, 95, '사진 품질은 30~95 정수여야 합니다.'],
+  ['intervalSeconds', 1, 60, '사진 간격은 1~60초 정수여야 합니다.'],
+];
+
+/**
+ * Validate the broadcast part of a settings update. The client never sets `revision`:
+ * it moves only when a value really changed, so the Pi re-applies settings only then.
+ */
+function validateBroadcast(input, current, nowMs) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, message: '송출 설정 형식이 올바르지 않습니다.' };
+  }
+  const allowed = new Set(['height', 'quality', 'intervalSeconds', 'threshold', 'crop']);
+  for (const key of Object.keys(input)) {
+    if (!allowed.has(key)) return { ok: false, message: '허용되지 않은 송출 설정 항목이 포함되어 있습니다.' };
+  }
+  const next = { ...current, ...input };
+  for (const [field, min, max, message] of BROADCAST_INT_RANGES) {
+    if (!Number.isInteger(next[field]) || next[field] < min || next[field] > max) return { ok: false, message };
+  }
+  if (typeof next.threshold !== 'number' || !Number.isFinite(next.threshold) || next.threshold < 0.5 || next.threshold > 20) {
+    return { ok: false, message: '변화 기준은 0.5~20 사이의 숫자여야 합니다.' };
+  }
+  next.threshold = Math.round(next.threshold * 10) / 10;
+  if (next.crop !== null) {
+    const crop = next.crop;
+    if (!Array.isArray(crop) || crop.length !== 4 || crop.some((part) => !Number.isInteger(part) || part < 0 || part > 100)) {
+      return { ok: false, message: '내보낼 영역은 0~100 사이 정수 네 개(왼쪽, 위, 너비, 높이 %)여야 합니다.' };
+    }
+    const [left, top, width, height] = crop;
+    if (width < 10 || height < 10 || left + width > 100 || top + height > 100) {
+      return { ok: false, message: '내보낼 영역은 너비와 높이가 10% 이상이고 화면 안에 있어야 합니다.' };
+    }
+    next.crop = left === 0 && top === 0 && width === 100 && height === 100 ? null : [left, top, width, height];
+  }
+  const same = ['height', 'quality', 'intervalSeconds', 'threshold'].every((key) => next[key] === current[key])
+    && JSON.stringify(next.crop) === JSON.stringify(current.crop);
+  next.revision = same ? current.revision : Math.max(Math.floor(nowMs), (current.revision || 0) + 1);
+  return { ok: true, broadcast: next };
+}
 
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -176,7 +220,7 @@ function isValidCalendarDate(dateStr) {
 /**
  * Validate and normalize admin settings update payload against allowed schema.
  */
-export function validateSettingsPayload(payload, currentPolicy = DEFAULT_POLICY) {
+export function validateSettingsPayload(payload, currentPolicy = DEFAULT_POLICY, nowMs = Date.now()) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { ok: false, message: '올바른 JSON 객체 형식이 아닙니다.' };
   }
@@ -191,6 +235,15 @@ export function validateSettingsPayload(payload, currentPolicy = DEFAULT_POLICY)
     base[key] = currentPolicy && key in currentPolicy ? currentPolicy[key] : DEFAULT_POLICY[key];
   }
   const merged = { ...base, ...payload };
+
+  const currentBroadcast = getBroadcast(currentPolicy);
+  if ('broadcast' in payload) {
+    const result = validateBroadcast(payload.broadcast, currentBroadcast, nowMs);
+    if (!result.ok) return result;
+    merged.broadcast = result.broadcast;
+  } else {
+    merged.broadcast = currentBroadcast;
+  }
 
   if (merged.mode !== 'scheduled' && merged.mode !== 'always_open') {
     return { ok: false, message: '운영 모드는 scheduled 또는 always_open이어야 합니다.' };
