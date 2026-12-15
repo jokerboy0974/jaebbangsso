@@ -28,10 +28,7 @@ export const ALLOWED_SETTINGS_KEYS = new Set([
 const BROADCAST_INT_RANGES = [
   ['height', 240, 1080, '영상 높이는 240~1080 정수여야 합니다.'],
   ['quality', 30, 95, '사진 품질은 30~95 정수여야 합니다.'],
-  ['intervalSeconds', 1, 60, '사진 간격은 1~60초 정수여야 합니다.'],
-  ['videoFps', 5, 30, '영상 FPS는 5~30 정수여야 합니다.'],
-  ['videoKbps', 100, 1500, '영상 전송량은 100~1500 kbps 정수여야 합니다.'],
-  ['videoDailyMinutes', 5, 600, '하루 영상 시간은 5~600분 정수여야 합니다.'],
+  ['dailyMinutes', 5, 90, '하루 송출 시간은 5~90분 정수여야 합니다.'],
 ];
 
 /**
@@ -42,20 +39,13 @@ function validateBroadcast(input, current, nowMs) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return { ok: false, message: '송출 설정 형식이 올바르지 않습니다.' };
   }
-  const allowed = new Set(['height', 'quality', 'intervalSeconds', 'threshold', 'crop', 'video', 'videoFps', 'videoKbps', 'videoDailyMinutes']);
+  const allowed = new Set(['height', 'quality', 'crop', 'dailyMinutes']);
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) return { ok: false, message: '허용되지 않은 송출 설정 항목이 포함되어 있습니다.' };
   }
   const next = { ...current, ...input };
   for (const [field, min, max, message] of BROADCAST_INT_RANGES) {
     if (!Number.isInteger(next[field]) || next[field] < min || next[field] > max) return { ok: false, message };
-  }
-  if (typeof next.threshold !== 'number' || !Number.isFinite(next.threshold) || next.threshold < 0.5 || next.threshold > 20) {
-    return { ok: false, message: '변화 기준은 0.5~20 사이의 숫자여야 합니다.' };
-  }
-  next.threshold = Math.round(next.threshold * 10) / 10;
-  if (typeof next.video !== 'boolean') {
-    return { ok: false, message: '영상 설정은 켜기 또는 끄기여야 합니다.' };
   }
   if (next.crop !== null) {
     const crop = next.crop;
@@ -68,8 +58,8 @@ function validateBroadcast(input, current, nowMs) {
     }
     next.crop = left === 0 && top === 0 && width === 100 && height === 100 ? null : [left, top, width, height];
   }
-  // videoDailyMinutes is enforced by the site, not the Pi, so it does not make a new revision.
-  const same = ['height', 'quality', 'intervalSeconds', 'threshold', 'video', 'videoFps', 'videoKbps'].every((key) => next[key] === current[key])
+  // dailyMinutes is enforced by the site, not the Pi, so it does not make a new revision.
+  const same = ['height', 'quality'].every((key) => next[key] === current[key])
     && JSON.stringify(next.crop) === JSON.stringify(current.crop);
   next.revision = same ? current.revision : Math.max(Math.floor(nowMs), (current.revision || 0) + 1);
   return { ok: true, broadcast: next };

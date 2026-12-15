@@ -5,8 +5,6 @@ import { createDeviceFrameHandler } from '../device/frame.js';
 import { createStatusHandler } from '../status.js';
 import { createWatchHandler } from '../watch.js';
 import { createPauseHandler } from '../pause.js';
-import { createDeviceSegmentHandler } from '../device/segment.js';
-import { createLiveHandler } from '../live.js';
 import { createFrameHandler } from '../frame.js';
 import { createAdminHandler } from '../admin/[...slug].js';
 import { hashPassword, verifyPassword } from '../_lib/adminAuth.js';
@@ -82,7 +80,7 @@ test('device/frame rejects unauthorized tokens and accepts valid JPEG + heartbea
     okRes
   );
   assert.equal(okRes.statusCode, 200);
-  assert.equal(okRes.json().seq, 1);
+  assert.equal(okRes.json().bytes, SAMPLE_JPEG.length);
 
   currentMs += 100_000;
   const staleRes = mockRes();
@@ -106,7 +104,7 @@ test('device/frame rejects unauthorized tokens and accepts valid JPEG + heartbea
   const freshRes = mockRes();
   await statusHandler({ method: 'GET', url: '/api/status', headers: {} }, freshRes);
   assert.equal(freshRes.json().stale, false);
-  assert.match(freshRes.headers['cache-control'], /s-maxage=2/);
+  assert.match(freshRes.headers['cache-control'], /s-maxage=4/);
   assert.equal(JSON.stringify(freshRes.json()).includes(env.BREAD_DEVICE_TOKEN), false);
 });
 
@@ -235,44 +233,42 @@ test('pause stops the clock: only watched time is charged, paused sessions expir
   assert.equal(shortRes.json().remainingSeconds, 30);
 });
 
-test('frame serves immutable JPEG by seq and blocks cross-site hotlink', async () => {
-  const currentMs = 1_700_000_000_000;
+test('frame serves only the newest photo, to key holders, without letting browsers keep it', async () => {
+  let currentMs = 1_700_000_000_000;
   const store = new MemoryStore(() => currentMs);
   const env = makeEnv();
   const deviceHandler = createDeviceFrameHandler({ store, env, now: () => currentMs });
   const frameHandler = createFrameHandler({ store, env, now: () => currentMs });
 
   await deviceHandler(
-    { method: 'POST', url: '/api/device/frame', headers: { authorization: `Bearer ${env.BREAD_DEVICE_TOKEN}` }, body: SAMPLE_JPEG },
+    { method: 'POST', url: '/api/device/frame', headers: { authorization: `Bearer ${env.BREAD_DEVICE_TOKEN}`, 'x-captured-at': String(currentMs - 40) }, body: SAMPLE_JPEG },
     mockRes()
   );
 
   const hotlinkRes = mockRes();
-  await frameHandler({ method: 'GET', url: '/api/frame?v=1', headers: { 'sec-fetch-site': 'cross-site' } }, hotlinkRes);
+  await frameHandler({ method: 'GET', url: '/api/frame', headers: { 'sec-fetch-site': 'cross-site' } }, hotlinkRes);
   assert.equal(hotlinkRes.statusCode, 403);
 
-  // Without the key that /api/watch hands out, the picture is not served (the watch limits cannot be skipped).
+  // Without the key that /api/watch hands out, the photo is not served (the watch limits cannot be skipped).
   const bare = mockRes();
-  await frameHandler({ method: 'GET', url: '/api/frame?v=1', headers: { 'sec-fetch-site': 'same-origin' } }, bare);
+  await frameHandler({ method: 'GET', url: '/api/frame', headers: { 'sec-fetch-site': 'same-origin' } }, bare);
   assert.equal(bare.statusCode, 403);
   assert.equal(bare.json().reason, 'no_ticket');
   assert.equal(bare.headers['cache-control'], 'no-store');
   const forged = mockRes();
-  await frameHandler({ method: 'GET', url: `/api/frame?v=1&k=${Math.floor(currentMs / 60000)}.${'0'.repeat(32)}`, headers: {} }, forged);
+  await frameHandler({ method: 'GET', url: `/api/frame?k=${Math.floor(currentMs / 60000)}.${'0'.repeat(32)}`, headers: {} }, forged);
   assert.equal(forged.statusCode, 403);
 
   const key = makeViewKey(env, currentMs);
   assert.match(key, /^\d+\.[0-9a-f]{32}$/);
   const imgRes = mockRes();
-  await frameHandler({ method: 'GET', url: `/api/frame?v=1&k=${key}`, headers: { 'sec-fetch-site': 'same-origin' } }, imgRes);
+  await frameHandler({ method: 'GET', url: `/api/frame?k=${key}`, headers: { 'sec-fetch-site': 'same-origin' } }, imgRes);
   assert.equal(imgRes.statusCode, 200);
   assert.equal(imgRes.headers['content-type'], 'image/jpeg');
-  assert.match(imgRes.headers['cache-control'], /immutable/);
+  // Browsers keep nothing; the CDN may share one copy for a single second.
+  assert.equal(imgRes.headers['cache-control'], 'public, max-age=0, s-maxage=1');
+  assert.equal(imgRes.headers['x-captured-at'], String(currentMs - 40));
   assert.deepEqual(imgRes.buffer(), SAMPLE_JPEG);
-  // A key cannot ask for "the newest picture" (that address would never change): a number is required.
-  const noNumber = mockRes();
-  await frameHandler({ method: 'GET', url: `/api/frame?k=${key}`, headers: {} }, noNumber);
-  assert.equal(noNumber.statusCode, 400);
 
   // The key stops working a few minutes later, and one made with another secret never works.
   assert.equal(checkViewKey(env, key, currentMs + 100_000), true);
@@ -281,10 +277,175 @@ test('frame serves immutable JPEG by seq and blocks cross-site hotlink', async (
   assert.equal(checkViewKey(env, makeViewKey(env, currentMs + 120_000), currentMs), false);
   const late = mockRes();
   await createFrameHandler({ store, env, now: () => currentMs + 200_000 })(
-    { method: 'GET', url: `/api/frame?v=1&k=${key}`, headers: {} },
+    { method: 'GET', url: `/api/frame?k=${key}`, headers: {} },
     late
   );
   assert.equal(late.statusCode, 403);
+});
+
+/** A store that counts the commands it is asked to run, by name. */
+function countingStore(inner) {
+  const counts = { get: 0, set: 0, incr: 0, expire: 0, del: 0 };
+  const store = {};
+  for (const name of Object.keys(counts)) {
+    store[name] = (...args) => {
+      counts[name] += 1;
+      return inner[name](...args);
+    };
+  }
+  const total = () => Object.values(counts).reduce((sum, n) => sum + n, 0);
+  return { store, counts, total };
+}
+
+test('one photo a second: sent only while somebody watches, one photo kept, gone seconds later', async () => {
+  // 2026-12-14 is a Monday. KST = UTC+9. 10:00 KST.
+  let currentMs = Date.UTC(2026, 11, 14, 1, 0, 0);
+  const memory = new MemoryStore(() => currentMs);
+  const { store, counts, total } = countingStore(memory);
+  const env = makeEnv();
+  const deps = { store, env, now: () => currentMs };
+  const deviceHandler = createDeviceFrameHandler(deps);
+  const frameHandler = createFrameHandler(deps);
+  const watchHandler = createWatchHandler(deps);
+  const statusHandler = createStatusHandler(deps);
+  const bearer = { authorization: `Bearer ${env.BREAD_DEVICE_TOKEN}` };
+  const jpeg = (mark) => Buffer.from([0xff, 0xd8, 0xff, 0xe0, mark, 0x10, 0x4a, 0x46, 0xff, 0xd9]);
+  const device = async (method, url, headers = {}, body) => {
+    const res = mockRes();
+    await deviceHandler({ method, url, headers: { ...bearer, ...headers }, body }, res);
+    return res;
+  };
+  const frame = async (key) => {
+    const res = mockRes();
+    await frameHandler({ method: 'GET', url: `/api/frame?k=${key}`, headers: {} }, res);
+    return res;
+  };
+  const watch = async (cookie) => {
+    const res = mockRes();
+    await watchHandler({ method: 'POST', url: '/api/watch', headers: { origin: env.SITE_ORIGIN, ...(cookie ? { cookie } : {}) }, body: '{}' }, res);
+    return res;
+  };
+  const status = async () => {
+    const res = mockRes();
+    await statusHandler({ method: 'GET', url: '/api/status', headers: {} }, res);
+    return res.json();
+  };
+
+  // Asking "does anybody watch?" needs the device token and costs one store read.
+  const stranger = mockRes();
+  await deviceHandler({ method: 'GET', url: '/api/device/frame', headers: {} }, stranger);
+  assert.equal(stranger.statusCode, 403);
+  let before = total();
+  const idle = await device('GET', '/api/device/frame');
+  assert.deepEqual(idle.json(), { ok: true, want: false });
+  assert.equal(total() - before, 1);
+
+  // With nobody watching the Pi only says it is alive. No photo exists, yet the site is ready to be watched.
+  await device('POST', '/api/device/frame?heartbeat=1', {}, '{}');
+  const ready = await status();
+  assert.equal(ready.stale, false);
+  assert.equal(ready.hasFrame, false);
+  assert.equal(await memory.get('jb:photo'), null);
+
+  // A viewer starts: the Pi is told within its next question.
+  const started = await watch();
+  assert.equal(started.statusCode, 200);
+  const key = started.json().viewKey;
+  const cookie = started.headers['set-cookie'].split(';')[0];
+  assert.equal((await device('GET', '/api/device/frame')).json().want, true);
+  assert.equal((await frame(key)).statusCode, 404);       // nothing has arrived yet
+  assert.equal((await frame(key)).json().reason, 'no_photo');
+
+  // The Pi sends a photo each second. The site holds exactly one: the newest.
+  const first = await device('POST', '/api/device/frame', { 'x-frame-width': '1280', 'x-frame-height': '720' }, jpeg(1));
+  assert.deepEqual(first.json(), { ok: true, bytes: 10 });
+  currentMs += 1000;
+  assert.deepEqual((await frame(key)).buffer(), jpeg(1));
+  before = total();
+  await device('POST', '/api/device/frame', { 'x-frame-width': '1280', 'x-frame-height': '720' }, jpeg(2));
+  assert.equal(total() - before, 1);                       // one store command per photo
+  currentMs += 1000;
+  assert.deepEqual((await frame(key)).buffer(), jpeg(2));
+  const kept = [...memory._map.keys()].filter((name) => name.startsWith('jb:photo') || name.startsWith('jb:frame'));
+  assert.deepEqual(kept, ['jb:photo']);
+  assert.equal((await status()).hasFrame, true);
+
+  // Requests that arrive together share one store read.
+  before = counts.get;
+  await frame(key);
+  await frame(makeViewKey(env, currentMs));
+  await frame(key);
+  assert.equal(counts.get - before, 0);
+
+  // While viewers keep asking, the Pi keeps being told; a few seconds after the last request it is not.
+  currentMs += 3000;
+  await frame(key);
+  currentMs += 6000;
+  assert.equal((await device('GET', '/api/device/frame')).json().want, true);
+  currentMs += 3000;
+  assert.equal((await device('GET', '/api/device/frame')).json().want, false);
+
+  // The photo went by itself three seconds after it was sent: nothing is left to serve.
+  assert.equal(await memory.get('jb:photo'), null);
+  assert.equal((await frame(key)).statusCode, 404);
+
+  // A photo left behind is removed at once when the Pi reports that its camera is off.
+  await device('POST', '/api/device/frame', {}, jpeg(3));
+  assert.notEqual(await memory.get('jb:photo'), null);
+  await device('POST', '/api/device/frame?heartbeat=1', { 'x-camera': 'off' }, '{}');
+  assert.equal(await memory.get('jb:photo'), null);
+
+  // A closed site takes no photo and hands none out, whatever key is shown.
+  await memory.set('jb:settings', JSON.stringify({ cameraEnabled: false }));
+  currentMs += 6000;
+  const refused = await device('POST', '/api/device/frame', {}, jpeg(4));
+  assert.equal(refused.json().closed, true);
+  assert.equal(refused.json().reason, 'camera_off');
+  assert.equal(await memory.get('jb:photo'), null);
+  assert.equal((await frame(makeViewKey(env, currentMs))).statusCode, 503);
+  assert.equal((await watch(cookie)).statusCode, 403);
+});
+
+test('daily sending time: counted while photos flow, and once used up nobody can start watching', async () => {
+  let currentMs = Date.UTC(2026, 11, 14, 1, 0, 0);
+  const store = new MemoryStore(() => currentMs);
+  const env = makeEnv();
+  await store.set('jb:settings', JSON.stringify({ broadcast: { height: 720, quality: 70, crop: null, dailyMinutes: 5, revision: 1 } }));
+  const deps = { store, env, now: () => currentMs };
+  const deviceHandler = createDeviceFrameHandler(deps);
+  const watchHandler = createWatchHandler(deps);
+  const send = async () => {
+    const res = mockRes();
+    await deviceHandler({ method: 'POST', url: '/api/device/frame', headers: { authorization: `Bearer ${env.BREAD_DEVICE_TOKEN}` }, body: SAMPLE_JPEG }, res);
+    currentMs += 1000;
+    return res.json();
+  };
+  const watch = async () => {
+    const res = mockRes();
+    await watchHandler({ method: 'POST', url: '/api/watch', headers: { origin: env.SITE_ORIGIN }, body: '{}' }, res);
+    return res;
+  };
+
+  assert.equal((await watch()).statusCode, 200);
+  // Five minutes = 300 photos. Every one of them is taken.
+  for (let n = 0; n < 300; n += 1) {
+    const answer = await send();
+    assert.equal(answer.over, undefined, `photo ${n + 1}`);
+  }
+  assert.equal(await store.get('jb:sent:2026-12-14'), '20');      // counted in units of 15 seconds
+  // The next one is refused and not kept, and it stays that way for the rest of the day.
+  currentMs += 5000;
+  assert.deepEqual(await send(), { ok: true, over: true });
+  assert.equal(await store.get('jb:photo'), null);
+  assert.deepEqual(await send(), { ok: true, over: true });
+  const full = await watch();
+  assert.equal(full.statusCode, 429);
+  assert.equal(full.json().reason, 'quota');
+
+  // The next day starts from zero.
+  currentMs += 24 * 60 * 60 * 1000;
+  assert.equal((await watch()).statusCode, 200);
+  assert.equal((await send()).over, undefined);
 });
 
 test('admin password hashing verifies valid password and rejects invalid hashes', () => {
@@ -531,21 +692,22 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
   };
 
   // Until an admin saves them, revision is 0: the Pi keeps its own settings.
-  assert.deepEqual((await status()).broadcast, { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, video: false, videoFps: 15, videoKbps: 300, videoDailyMinutes: 60, revision: 0 });
+  assert.deepEqual((await status()).broadcast, { height: 720, quality: 70, crop: null, dailyMinutes: 45, revision: 0 });
 
   // Out-of-range values, unknown keys, a client-supplied revision and anything address-like are refused.
   for (const bad of [
     { height: 2000 },
     { quality: 10 },
-    { intervalSeconds: 0 },
-    { threshold: 0 },
+    { intervalSeconds: 2 },
+    { threshold: 3 },
+    { dailyMinutes: 2 },
+    { dailyMinutes: 600 },
     { crop: [0, 0, 5, 50] },
     { crop: [60, 0, 50, 50] },
     { crop: [0, 0, 50] },
     { revision: 5 },
-    { video: 'yes' },
-    { videoFps: 60 },
-    { videoKbps: 5000 },
+    { video: true },
+    { videoFps: 15 },
     { url: 'https://evil.example/' },
     'https://evil.example/',
   ]) {
@@ -554,15 +716,19 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
   assert.equal((await status()).broadcast.revision, 0);
 
   // A real change moves the revision; saving the same values again does not.
-  const saved = await put({ broadcast: { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50] } });
+  const saved = await put({ broadcast: { height: 480, quality: 60, crop: [10, 20, 60, 50] } });
   assert.equal(saved.statusCode, 200);
   const first = saved.json().broadcast;
   assert.equal(first.revision, currentMs);
-  assert.deepEqual((await status()).broadcast, { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50], video: false, videoFps: 15, videoKbps: 300, videoDailyMinutes: 60, revision: currentMs });
+  assert.deepEqual((await status()).broadcast, { height: 480, quality: 60, crop: [10, 20, 60, 50], dailyMinutes: 45, revision: currentMs });
 
   currentMs += 60_000;
-  const again = await put({ broadcast: { height: 480, quality: 60, intervalSeconds: 5, threshold: 4.5, crop: [10, 20, 60, 50] } });
+  const again = await put({ broadcast: { height: 480, quality: 60, crop: [10, 20, 60, 50] } });
   assert.equal(again.json().broadcast.revision, first.revision);
+  // The daily sending time is the site's own business: changing it gives the Pi nothing new to apply.
+  const daily = await put({ broadcast: { dailyMinutes: 30 } });
+  assert.equal(daily.json().broadcast.dailyMinutes, 30);
+  assert.equal(daily.json().broadcast.revision, first.revision);
 
   // Other settings can be saved without touching the broadcast part, and the whole picture means "no crop".
   const other = await put({ cooldownSeconds: 10 });
@@ -602,163 +768,6 @@ test('broadcast settings: validated by the server, handed to the Pi through stat
   );
   assert.equal((await view()).device.broadcastApplied, currentMs);
   assert.equal((await view()).broadcast.revision, currentMs);
-});
-
-test('live video: Pi-only upload, playback with a watch key or admin login, on only when switched on and wanted', async () => {
-  let currentMs = Date.UTC(2026, 11, 14, 1, 0, 0);
-  const store = new MemoryStore(() => currentMs);
-  const env = makeEnv({ ADMIN_USERNAME: 'shic-admin', ADMIN_PASSWORD_HASH: hashPassword('shic-secret-pass') });
-  const adminHandler = createAdminHandler({ store, env, now: () => currentMs });
-  const segmentHandler = createDeviceSegmentHandler({ store, env, now: () => currentMs });
-  const liveHandler = createLiveHandler({ store, env, now: () => currentMs });
-  const box = (type, size = 16) => {
-    const out = Buffer.alloc(size);
-    out.writeUInt32BE(size, 0);
-    out.write(type, 4, 'latin1');
-    return out;
-  };
-  const device = async (query, body, headers = {}) => {
-    const res = mockRes();
-    await segmentHandler(
-      { method: 'POST', url: `/api/device/segment?${query}`, headers: { authorization: `Bearer ${env.BREAD_DEVICE_TOKEN}`, ...headers }, body },
-      res
-    );
-    return res;
-  };
-  const live = async (query, cookie = '') => {
-    const res = mockRes();
-    await liveHandler({ method: 'GET', url: `/api/live?${query}`, headers: { cookie } }, res);
-    return res;
-  };
-
-  // Without the device token nothing is accepted; without a watch key or an admin session nothing is served.
-  const noToken = mockRes();
-  await segmentHandler({ method: 'POST', url: '/api/device/segment?poll=1', headers: {}, body: '' }, noToken);
-  assert.equal(noToken.statusCode, 403);
-  assert.equal((await live('meta=1')).statusCode, 401);
-  assert.equal((await live('e=5&n=1')).statusCode, 401);
-
-  const loginRes = mockRes();
-  await adminHandler(
-    {
-      method: 'POST',
-      url: '/api/admin/login',
-      headers: { origin: env.SITE_ORIGIN, 'x-forwarded-for': '198.51.100.11' },
-      body: JSON.stringify({ username: 'shic-admin', password: 'shic-secret-pass' }),
-    },
-    loginRes
-  );
-  const { csrfToken } = loginRes.json();
-  const cookie = loginRes.headers['set-cookie'].split(';')[0];
-
-  // Switched off (the default): an admin looking at the page does not make the Pi encode.
-  assert.deepEqual((await live('meta=1', cookie)).json(), { ok: true, enabled: false, over: false, live: null, ageMs: null });
-  assert.equal((await device('poll=1', '')).json().want, false);
-
-  const saved = mockRes();
-  await adminHandler(
-    {
-      method: 'PUT',
-      url: '/api/admin/settings',
-      headers: { origin: env.SITE_ORIGIN, cookie, 'x-admin-csrf': csrfToken },
-      body: JSON.stringify({ broadcast: { video: true, videoFps: 15, videoKbps: 400 } }),
-    },
-    saved
-  );
-  assert.equal(saved.json().broadcast.video, true);
-  assert.equal(saved.json().broadcast.videoFps, 15);
-  assert.equal(saved.json().broadcast.videoKbps, 400);
-  assert.equal(saved.json().broadcast.revision, currentMs);
-
-  // Switched on: looking sets "want" for 15 s.
-  assert.equal((await live('meta=1', cookie)).json().enabled, true);
-  assert.equal((await device('poll=1', '')).json().want, true);
-
-  // Only real MP4 pieces with plain numbers are stored.
-  assert.equal((await device('e=1700&init=1', box('moof'))).statusCode, 400);
-  assert.equal((await device('e=1700&n=1', box('ftyp'))).statusCode, 400);
-  assert.equal((await device('e=1700&n=abc', box('moof'))).statusCode, 400);
-  assert.equal((await device('e=https://evil.example&n=1', box('moof'))).statusCode, 400);
-  assert.equal((await device('e=1700&n=1', Buffer.alloc(1024 * 1024 + 1))).statusCode >= 400, true);
-
-  assert.equal((await device('e=1700&init=1', box('ftyp', 32))).statusCode, 200);
-  const sent = await device('e=1700&n=3', box('moof', 64), {
-    'x-codec': 'avc1.64001f',
-    'x-frame-width': '960',
-    'x-frame-height': '540',
-    'x-fps': '10',
-    'x-seg-seconds': '2',
-  });
-  assert.deepEqual(sent.json(), { ok: true, want: true });
-
-  const meta = (await live('meta=1', cookie)).json();
-  assert.deepEqual(meta.live, { epoch: 1700, seq: 3, codec: 'avc1.64001f', width: 960, height: 540, fps: 10, segSeconds: 2, bytes: 64, at: currentMs });
-  const init = await live('e=1700&init=1', cookie);
-  assert.equal(init.headers['content-type'], 'video/mp4');
-  assert.equal(init.headers['cache-control'], 'private, no-store');
-  assert.deepEqual(init.buffer(), box('ftyp', 32));
-  assert.deepEqual((await live('e=1700&n=3', cookie)).buffer(), box('moof', 64));
-  assert.equal((await live('e=1700&n=4', cookie)).statusCode, 404);
-  assert.equal((await live('e=1700&n=../x', cookie)).statusCode, 400);
-  // A codec string that is not a plain avc1 id is dropped, never echoed.
-  await device('e=1700&n=4', box('moof'), { 'x-codec': 'avc1.64001f"; evil' });
-  assert.equal((await live('meta=1', cookie)).json().live.codec, '');
-
-  // A student who was granted watch time plays the same pieces with the key, and the CDN may share them.
-  const key = makeViewKey(env, currentMs);
-  const shared = await live(`meta=1&k=${key}`);
-  assert.equal(shared.statusCode, 200);
-  assert.equal(shared.json().live.seq, 4);
-  assert.match(shared.headers['cache-control'], /public, s-maxage=2/);
-  // The pieces have their own keys (one address per piece for everybody), handed out with the meta.
-  const pieceKeys = shared.json().keys;
-  assert.equal(pieceKeys.block, 0);
-  const piece = await live(`e=1700&n=3&k=${pieceKeys.piece}`);
-  assert.deepEqual(piece.buffer(), box('moof', 64));
-  assert.match(piece.headers['cache-control'], /public.*immutable/);
-  assert.deepEqual((await live(`e=1700&init=1&k=${pieceKeys.init}`)).buffer(), box('ftyp', 32));
-  assert.equal((await live(`meta=1&k=${key.replace(/.$/, key.endsWith('0') ? '1' : '0')}`)).statusCode, 401);
-  assert.equal((await live(`e=1700&n=3&k=${key}`)).statusCode, 401);                // the view key itself opens no piece
-  assert.equal((await live(`e=1700&n=3&k=${pieceKeys.init}`)).statusCode, 401);     // nor does the key of another part
-  assert.equal((await live(`e=1700&n=33&k=${pieceKeys.piece}`)).statusCode, 401);   // or of another block
-  assert.equal((await live(`e=1701&n=3&k=${pieceKeys.piece}`)).statusCode, 401);    // or of another run
-  assert.equal((await live(`meta=1&k=${pieceKeys.piece}`)).statusCode, 401);
-
-  // Nobody looks for 15 s: the Pi is told to stop, and pieces disappear after 30 s.
-  currentMs += 16_000;
-  assert.equal((await device('poll=1', '')).json().want, false);
-  currentMs += 15_000;
-  assert.equal((await live('e=1700&n=3', cookie)).statusCode, 404);
-
-  // Daily allowance (5 minutes here = 150 pieces of 2 s, counted once per 15 pieces).
-  const limited = mockRes();
-  await adminHandler(
-    {
-      method: 'PUT',
-      url: '/api/admin/settings',
-      headers: { origin: env.SITE_ORIGIN, cookie, 'x-admin-csrf': csrfToken },
-      body: JSON.stringify({ broadcast: { videoDailyMinutes: 5 } }),
-    },
-    limited
-  );
-  assert.equal(limited.json().broadcast.videoDailyMinutes, 5);
-  assert.equal(limited.json().broadcast.revision, saved.json().broadcast.revision);   // not a setting of the Pi
-  let last = null;
-  for (let n = 0; n < 150; n += 1) {
-    if (n % 5 === 0) await live('meta=1', cookie);        // somebody keeps watching
-    last = await device(`e=1800&n=${n}`, box('moof', 64), { 'x-codec': 'avc1.64001f', 'x-seg-seconds': '2' });
-    currentMs += 2000;
-    if (n < 149) assert.deepEqual(last.json(), { ok: true, want: true }, `piece ${n}`);
-  }
-  assert.deepEqual(last.json(), { ok: true, want: false, over: true });
-  const over = (await live('meta=1', cookie)).json();
-  assert.equal(over.over, true);
-  assert.equal(over.live, null);
-  assert.deepEqual((await device('poll=1', '')).json(), { ok: true, want: false, over: true });
-  // The next day it works again.
-  currentMs += 24 * 60 * 60 * 1000;
-  await live(`meta=1&k=${makeViewKey(env, currentMs)}`);   // (the admin login has expired by now; a viewer asks)
-  assert.deepEqual((await device('poll=1', '')).json(), { ok: true, want: true });
 });
 
 test('timetable: closed during lessons, open in breaks and the last minutes of a lesson', async () => {

@@ -131,7 +131,7 @@
           <dd id="deviceConnText">-</dd>
         </div>
         <div>
-          <dt>최신 프레임</dt>
+          <dt>마지막 사진</dt>
           <dd id="deviceFrameText">-</dd>
         </div>
         <div>
@@ -362,8 +362,8 @@
       </details>
 
       <details class="advanced-box" id="broadcastBox">
-        <summary>송출 설정 (파이가 올리는 사진의 화질 · 간격 · 영역)</summary>
-        <p class="hint broadcast-note">저장하면 파이가 1분 안에 가져가 적용합니다. 방송을 멈추려면 위의 카메라 공개 전원을 끄세요.</p>
+        <summary>송출 설정 (파이가 올리는 사진의 화질 · 영역 · 하루 송출 시간)</summary>
+        <p class="hint broadcast-note">파이는 누군가 보고 있는 동안에만 1초에 사진 1장을 올립니다. 사이트는 가장 새 사진 1장만 갖고 있다가 다음 사진이 오면 바꾸며, 사진이 더 오지 않으면 3초 뒤 지웁니다. 저장한 설정은 파이가 1분 안에 가져가 적용합니다. 방송을 멈추려면 위의 카메라 공개 전원을 끄세요.</p>
         <p class="broadcast-applied" id="broadcastAppliedText" role="status">-</p>
         <div class="advanced-grid">
           <div class="field">
@@ -406,46 +406,6 @@
               <span role="img" aria-label="오류">❌</span> 30~95 사이의 정수를 입력하세요.
             </div>
           </div>
-          <div class="field">
-            <label for="bcInterval">사진 간격 (1~60초)</label>
-            <span id="bcInterval-hint" class="hint">화면이 계속 바뀌어도 이 간격보다 자주 올리지 않습니다. 기본 2초.</span>
-            <input
-              type="number"
-              id="bcInterval"
-              name="bcInterval"
-              min="1"
-              max="60"
-              step="1"
-              inputmode="decimal"
-              required
-              aria-invalid="false"
-              aria-describedby="bcInterval-hint"
-              data-error="bcInterval-error"
-            >
-            <div id="bcInterval-error" class="error-msg">
-              <span role="img" aria-label="오류">❌</span> 1~60 사이의 정수를 입력하세요.
-            </div>
-          </div>
-          <div class="field">
-            <label for="bcThreshold">변화 기준 (0.5~20)</label>
-            <span id="bcThreshold-hint" class="hint">이만큼 달라져야 새 사진을 올립니다. 낮출수록 자주 올립니다. 기본 3.</span>
-            <input
-              type="number"
-              id="bcThreshold"
-              name="bcThreshold"
-              min="0.5"
-              max="20"
-              step="0.5"
-              inputmode="decimal"
-              required
-              aria-invalid="false"
-              aria-describedby="bcThreshold-hint"
-              data-error="bcThreshold-error"
-            >
-            <div id="bcThreshold-error" class="error-msg">
-              <span role="img" aria-label="오류">❌</span> 0.5~20 사이의 숫자를 0.5 단위로 입력하세요.
-            </div>
-          </div>
         </div>
 
         <fieldset class="fieldset" id="cropFieldset">
@@ -466,20 +426,16 @@
             <div class="crop-box" id="cropBox" hidden></div>
           </div>
           <p class="hint" id="cropHint"></p>
+          <button type="button" class="btn" id="cropLoadBtn">지금 사진 불러오기</button>
         </fieldset>
 
         <fieldset class="fieldset">
-          <legend>움직이는 영상 (H.264)</legend>
-          <label class="crop-whole">
-            <input type="checkbox" id="bcVideo">
-            <span>학생 화면에 영상으로 보여 주기</span>
-          </label>
+          <legend>하루 송출 시간</legend>
           <div class="crop-grid video-grid">
-            <label>영상 FPS (5~30)<input type="number" id="bcVideoFps" min="5" max="30" step="1" inputmode="numeric" value="15" required></label>
-            <label>전송량 kbps (100~1500)<input type="number" id="bcVideoKbps" min="100" max="1500" step="10" inputmode="numeric" value="300" required></label>
-            <label>하루 영상 시간 분 (5~600)<input type="number" id="bcVideoDaily" min="5" max="600" step="5" inputmode="numeric" value="60" required></label>
+            <label>하루에 사진을 올리는 시간 분 (5~90)<input type="number" id="bcDaily" min="5" max="90" step="5" inputmode="numeric" value="45" required></label>
           </div>
-          <p class="hint">켜 두면 누군가 보고 있는 동안에만 파이가 영상을 만들어 올리고, 학생 화면은 사진 대신 영상으로 보입니다. 영상을 받지 못하는 기기와, 하루 영상 시간을 다 쓴 뒤에는 자동으로 사진으로 보입니다. 무료 한도 때문에 300 kbps 기준 한 달에 약 28시간까지만 가능하므로 하루 영상 시간을 60분 안팎으로 두기를 권합니다. 권장 값: 15 FPS · 300 kbps. <a href="/live-test">영상 시험 화면</a>에서 수치를 볼 수 있습니다.</p>
+          <p class="hint" id="bcEstimate" role="status"></p>
+          <p class="hint">보는 사람이 있는 시간만 셉니다(여러 명이 함께 봐도 한 번만). 다 쓰면 그날은 더 볼 수 없고, 다음 날 0시에 다시 채워집니다. 저장소 무료 한도(한 달 10 GB · 명령 50만 회) 때문에 둔 상한입니다.</p>
         </fieldset>
       </details>
 

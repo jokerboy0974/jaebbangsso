@@ -1,9 +1,22 @@
 import { getStore } from '../_lib/store.js';
-import { readRawBody, safeEqual, sendJson } from '../_lib/policy.js';
+import { getBroadcast, getKstParts, getPolicy, isOpenNow, readRawBody, safeEqual, sendJson } from '../_lib/policy.js';
+import {
+  COUNT_EVERY,
+  META_EVERY_MS,
+  META_KEY,
+  META_TTL,
+  PHOTO_KEY,
+  PHOTO_TTL,
+  USED_TTL,
+  WANT_KEY,
+  limitUnits,
+  packPhoto,
+  sharedPolicy,
+  usedKey,
+} from '../_lib/photo.js';
 
 const MAX_FRAME_BYTES = 512 * 1024;
 const MAX_INVENTORY_HEADER = 8192;
-const FRAME_TTL_SECONDS = 300;
 const STANDBY_KEY = 'jb:standby';
 const STANDBY_TTL_SECONDS = 900;
 
@@ -40,13 +53,17 @@ export function parseInventoryHeader(rawHeader) {
 }
 
 export function createDeviceFrameHandler(deps = {}) {
+  // Kept between requests of one running copy of this function. Losing it only costs a few extra store commands.
+  const readPolicy = sharedPolicy(getPolicy);
+  const state = { count: 0, overDate: null, metaAt: -Infinity, metaSig: '' };
+
   return async function handler(req, res) {
     const env = deps.env || process.env;
     const store = deps.store || getStore(env);
     const now = deps.now || (() => Date.now());
     const noStore = { 'Cache-Control': 'no-store' };
 
-    if (req.method !== 'POST') {
+    if (req.method !== 'POST' && req.method !== 'GET') {
       return sendJson(res, 405, { ok: false, message: 'Method Not Allowed' }, noStore);
     }
 
@@ -55,6 +72,11 @@ export function createDeviceFrameHandler(deps = {}) {
     const providedToken = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
     if (!expectedToken || !safeEqual(providedToken, expectedToken)) {
       return sendJson(res, 403, { ok: false, message: '유효한 장치 토큰이 필요합니다.' }, noStore);
+    }
+
+    if (req.method === 'GET') {
+      // The Pi asks every few seconds whether anybody is watching. One store read.
+      return sendJson(res, 200, { ok: true, want: Boolean(await store.get(WANT_KEY)) }, noStore);
     }
 
     const parsedUrl = new URL(req.url || '/api/device/frame', 'https://jaebbangso.local');
@@ -69,26 +91,29 @@ export function createDeviceFrameHandler(deps = {}) {
 
     if (isHeartbeat && String(req.headers?.['x-camera'] || '') === 'off') {
       // The site is closed, so the Pi keeps its camera device off and only says it is waiting.
+      // Whatever photo was left goes now, not three seconds from now.
       await store.set(STANDBY_KEY, String(currentMs), { ex: STANDBY_TTL_SECONDS });
+      await store.del(PHOTO_KEY);
       return sendJson(res, 200, { ok: true, heartbeat: true, standby: true }, noStore);
     }
 
     if (isHeartbeat) {
-      const rawMeta = await store.get('jb:latest_meta');
-      if (!rawMeta) {
-        return sendJson(res, 200, { ok: true, heartbeat: true, hasFrame: false }, noStore);
-      }
+      // Nobody is watching, so no photo comes; the Pi only says it is alive and ready.
+      let meta = null;
       try {
-        const meta = JSON.parse(rawMeta);
-        meta.lastSeenAt = currentMs;
-        if (inventory) meta.inventory = inventory;
-        if (broadcastApplied !== null) meta.broadcastApplied = broadcastApplied;
-        await store.set('jb:latest_meta', JSON.stringify(meta), { ex: FRAME_TTL_SECONDS });
-        await store.expire(`jb:frame:${meta.seq}`, FRAME_TTL_SECONDS);
-        return sendJson(res, 200, { ok: true, heartbeat: true, seq: meta.seq }, noStore);
+        meta = JSON.parse((await store.get(META_KEY)) || 'null');
       } catch {
-        return sendJson(res, 200, { ok: true, heartbeat: true, hasFrame: false }, noStore);
+        meta = null;
       }
+      if (!meta || typeof meta !== 'object') {
+        meta = { seq: 0, capturedAt: null, width: 0, height: 0, sample: false, bytes: 0, inventory: null, broadcastApplied: null };
+      }
+      meta.lastSeenAt = currentMs;
+      if (inventory) meta.inventory = inventory;
+      if (broadcastApplied !== null) meta.broadcastApplied = broadcastApplied;
+      await store.set(META_KEY, JSON.stringify(meta), { ex: META_TTL });
+      state.metaAt = -Infinity;
+      return sendJson(res, 200, { ok: true, heartbeat: true }, noStore);
     }
 
     let body;
@@ -102,27 +127,52 @@ export function createDeviceFrameHandler(deps = {}) {
       return sendJson(res, 400, { ok: false, message: '유효한 JPEG 이미지가 아닙니다.' }, noStore);
     }
 
-    const seq = await store.incr('jb:frame_seq');
+    // A closed site takes no photos (class time, outside hours, camera switched off by an admin).
+    const policy = await readPolicy(store, env, currentMs);
+    const { open, reason } = isOpenNow(policy, new Date(currentMs));
+    if (!open) {
+      return sendJson(res, 200, { ok: true, closed: true, reason }, noStore);
+    }
+
+    // Today's sending time, counted once per COUNT_EVERY photos and paid in advance.
+    const { dateStr } = getKstParts(new Date(currentMs));
+    if (state.count % COUNT_EVERY === 0) {
+      const key = usedKey(dateStr);
+      const used = await store.incr(key);
+      if (used === 1) await store.expire(key, USED_TTL);
+      state.overDate = used > limitUnits(getBroadcast(policy).dailyMinutes) ? dateStr : null;
+    }
+    if (state.overDate === dateStr) {
+      state.count = 0; // ask the store again on the next try
+      return sendJson(res, 200, { ok: true, over: true }, noStore);
+    }
+    state.count += 1;
+
+    // The newest photo replaces the one before it. It is the only one the site holds.
+    await store.set(PHOTO_KEY, packPhoto(capturedAt, body), { ex: PHOTO_TTL });
+
     const width = Number(req.headers?.['x-frame-width']) || 0;
     const height = Number(req.headers?.['x-frame-height']) || 0;
     const sample = req.headers?.['x-bread-sample'] === 'true';
+    const sig = `${width}x${height}:${sample}:${broadcastApplied}`;
+    if (currentMs - state.metaAt >= META_EVERY_MS || currentMs < state.metaAt || sig !== state.metaSig) {
+      state.metaAt = currentMs;
+      state.metaSig = sig;
+      const meta = {
+        seq: Math.floor(currentMs / 1000),
+        capturedAt,
+        lastSeenAt: currentMs,
+        width,
+        height,
+        sample,
+        bytes: body.length,
+        inventory,
+        broadcastApplied,
+      };
+      await store.set(META_KEY, JSON.stringify(meta), { ex: META_TTL });
+    }
 
-    const meta = {
-      seq,
-      capturedAt,
-      lastSeenAt: currentMs,
-      width,
-      height,
-      sample,
-      bytes: body.length,
-      inventory,
-      broadcastApplied,
-    };
-
-    await store.set(`jb:frame:${seq}`, body.toString('base64'), { ex: FRAME_TTL_SECONDS });
-    await store.set('jb:latest_meta', JSON.stringify(meta), { ex: FRAME_TTL_SECONDS });
-
-    return sendJson(res, 200, { ok: true, seq, bytes: body.length }, noStore);
+    return sendJson(res, 200, { ok: true, bytes: body.length }, noStore);
   };
 }
 

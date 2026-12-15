@@ -1,12 +1,13 @@
 /* 재빵소 가게 앞 화면.
    플레이어는 학교 Wi-Fi 안에서 쓰던 방문자 화면(booth/jaebbangso.py)의 것을 옮겼다.
-   화면 사진·영상 주소는 같은 사이트의 정해진 경로(/api/frame, /api/live)뿐이다. 주소를 입력하거나 저장하는 곳이 없다.
-   서버가 시청권과 함께 주는 열쇠(몇 분짜리)와 번호만 그 경로에 붙인다. 열쇠와 위치는 이 화면의 메모리에만 둔다.
-   브라우저 저장소에 아무것도 남기지 않는다. */
+   보는 동안 1초에 한 번, 같은 사이트의 정해진 경로(/api/frame)에서 가장 새 사진 한 장을 받아 보여 준다.
+   새 사진이 오면 앞의 사진은 곧바로 버린다. 주소를 입력하거나 저장하는 곳이 없다.
+   서버가 시청권과 함께 주는 열쇠(몇 분짜리)만 그 경로에 붙인다. 열쇠와 위치는 이 화면의 메모리에만 둔다.
+   사진도 열쇠도 브라우저 저장소에 남기지 않는다. */
 const $ = (selector) => document.querySelector(selector);
 const stockCard = $('#stockCard'), vendingMap = $('#vendingMap');
 const cameraSection = $('#cameraSection'), toggleCameraBtn = $('#toggleCameraBtn');
-const player = $('#player'), image = $('#liveImg'), video = $('#liveVideo');
+const player = $('#player'), image = $('#liveImg');
 const sampleBadge = $('#sampleBadge'), freshBadge = $('#freshBadge');
 const offlinePreview = location.protocol === 'file:';
 
@@ -71,13 +72,13 @@ function renderInventory(status) {
     vendingMap.hidden = true;
     return;
   }
-  const ageText = formatAge(status.capturedAt, status.ageSeconds);
-  if (status.stale || !status.hasFrame) {
+  const ageText = formatAge(status.lastSeenAt, status.ageSeconds);
+  if (status.stale) {
     stockCard.dataset.status = 'stale';
     $('#stockPill').textContent = '연결 대기 중';
     $('#stockHeadline').textContent = '카메라 신호를 기다리고 있어요';
-    $('#stockMeta').textContent = status.capturedAt
-      ? `마지막 확인: ${new Date(status.capturedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`
+    $('#stockMeta').textContent = status.lastSeenAt
+      ? `마지막 확인: ${new Date(status.lastSeenAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`
       : '자판기 앞 라즈베리 파이가 연결되면 바로 알려 드려요.';
     renderVendingMap(status.inventory);
     return;
@@ -127,6 +128,7 @@ const VIEWS = {
   paused:     {               icon: 'play',      act: 'resume' },
   ended:      { tone: 'warn', icon: 'count',                   text: '시청 시간 종료', emoji: '⏰' },
   daily:      { tone: 'off',  icon: 'clock',                   text: '시청 제한 한도 도달', emoji: '🌙' },
+  quota:      { tone: 'off',  icon: 'retry',     act: 'start', text: '오늘 보여 줄 시간을 다 썼어요', emoji: '🌙' },
   camera_off: { tone: 'off',  icon: 'cameraOff',               text: '카메라 꺼짐', emoji: '😴' },
   in_class:   { tone: 'off',  icon: 'cameraOff',               text: '수업 시간에는 꺼 두어요', emoji: '📚' },
   outside:    { tone: 'off',  icon: 'retry',     act: 'start', text: '학교 안에서만 볼 수 있어요', emoji: '🏫' },
@@ -147,6 +149,7 @@ const SIGNS = {
   paused: ['잠시 외출', '화면 갱신을 멈췄어요'],
   ended: ['시청 종료', '잠시 쉬어 가요'],
   daily: ['시청 종료', '오늘 시간을 다 썼어요'],
+  quota: ['영업 종료', '오늘 보여 줄 시간을 다 썼어요'],
   camera_off: ['영업 종료', '카메라가 꺼져 있어요'],
   in_class: ['수업 중', '쉬는 시간에 열려요'],
   outside: ['잠깐 쉬어요', '학교 안에서만 열려요'],
@@ -168,12 +171,11 @@ let seen = null;              // { age, at } 카메라가 마지막으로 확인
 let detail = '';              // 안내 문구 아래에 덧붙이는 한 줄
 let generation = 0;           // 화면 받기 번호. 바뀌면 이전 응답은 버린다
 let busy = false, opening = false, pending = false, statusBusy = false;
-let pollTimer = 0, connectTimer = 0, pollingFor = -1;
-let statusFails = 0, pollFails = 0;
-let loadedSeq = 0, wantSeq = 0;
-let viewKey = '', viewKeyAt = 0;   // 사진·영상을 받을 때 붙이는 열쇠와 받은 때. 서버가 시청권과 함께 준다
+let pollTimer = 0, connectTimer = 0, pollingFor = -1, fetchingFor = -1;
+let statusFails = 0, pollFails = 0, misses = 0, statusAt = 0;
+let photoUrl = '';                 // 지금 화면에 떠 있는 사진(이 화면의 메모리에만 있다). 새 사진이 오면 버린다
+let viewKey = '', viewKeyAt = 0;   // 사진을 받을 때 붙이는 열쇠와 받은 때. 서버가 시청권과 함께 준다
 let renewing = false;
-let videoOn = false;               // 관리자가 영상 송출을 켜 두었는가
 let changeAt = 0, changeDue = 0;   // 다음에 열리거나 닫히는 시각(서버 시각 / 이 기기 시계로 옮긴 값)
 let place = null;                  // { lat, lng, accuracy, at } 학교 안인지 확인할 때만 쓰는 위치
 const KEY_RE = /^\d{1,12}\.[0-9a-f]{32}$/;
@@ -183,7 +185,10 @@ const PLACE_KEEP = 5 * 60 * 1000;
 let started = false, hideTimer = 0, swingTimer = 0, lastPointer = '', tapWasVisible = false;
 let shownView = null, shownIcon = null, shownFull = null, shownDetail = null, shownSign = null;
 const HIDE_AFTER = 3000;
-const CONNECT_TIMEOUT = 8000;
+const CONNECT_TIMEOUT = 12000; // 보는 사람이 생겨야 파이가 사진을 보내기 시작하므로 첫 장은 몇 초 걸린다
+const FRAME_EVERY = 1000;     // 1초에 한 장
+const MISS_LIMIT = 6;         // 보는 중에 이만큼 잇달아 사진이 없으면 까닭을 묻는다
+const STATUS_WHILE_LIVE = 10000;
 const MIN_GRANT_SECONDS = 5;  // 하루 남은 시간이 이보다 적으면 서버가 새로 열어 주지 않는다
 const IDLE_REFRESH = 10000;
 
@@ -203,7 +208,6 @@ const remainingNow = () => (ticket ? Math.max(0, ticket.remaining - runningFor(t
 const cooldownNow = () => (ticket ? 0 : Math.max(0, (cooldownEndsAt - now()) / 1000));
 const dailyNow = () => (daily === null ? null : Math.max(0, daily.left - runningFor(daily.at)));
 const dailyUsedUp = () => daily !== null && dailyNow() < MIN_GRANT_SECONDS;
-const validSeq = (seq) => Number.isSafeInteger(seq) && seq > 0;
 
 function replay(element, name = 'swap') {
   element.classList.remove(name);
@@ -226,7 +230,7 @@ function sleep() {
 // ── 화면 그리기 ──
 function renderSign() {
   let [title, sub] = SIGNS[view] || SIGNS.idle;
-  if (view === 'live') sub = `${videoShown ? '실시간 영상' : formatAge(null, seenAge())} · ${Math.ceil(remainingNow())}초 남음`;
+  if (view === 'live') sub = `${formatAge(null, seenAge())} · ${Math.ceil(remainingNow())}초 남음`;
   const key = `${title}|${sub}`;
   if (shownSign === key) return;
   shownSign = key;
@@ -322,8 +326,8 @@ function render() {
     shownFull = full;
   }
 
-  // 사진이 언제 것인지: 변화가 있을 때만 새 사진이 오므로, 카메라가 마지막으로 확인된 때를 적는다.
-  const fresh = view !== 'live' ? '' : videoShown ? '실시간 영상' : seen ? formatAge(null, seenAge()) : '';
+  // 사진이 언제 것인지: 마지막 사진을 받은 뒤 지난 시간을 적는다(1초마다 새로 오므로 보통 "방금").
+  const fresh = view === 'live' && seen ? formatAge(null, seenAge()) : '';
   if (freshBadge.textContent !== fresh) freshBadge.textContent = fresh;
   freshBadge.hidden = !fresh;
 
@@ -417,8 +421,7 @@ function noteStatus(status) {
     dailySeconds: pick(policy.dailySeconds, limits.dailySeconds),
   };
   pollIntervalMs = Math.min(10000, Math.max(1000, pick(policy.pollIntervalMs, pollIntervalMs)));
-  seen = Number.isFinite(status.ageSeconds) ? { age: status.ageSeconds, at: now() } : null;
-  videoOn = Boolean(status.broadcast && status.broadcast.video);
+  if (!running()) seen = Number.isFinite(status.ageSeconds) ? { age: status.ageSeconds, at: now() } : null;
   const timed = Number.isFinite(status.nextChangeAt) && Number.isFinite(status.serverNow) && status.nextChangeAt > status.serverNow;
   changeAt = timed ? status.nextChangeAt : 0;
   changeDue = timed ? Date.now() + (status.nextChangeAt - status.serverNow) : 0;
@@ -450,8 +453,8 @@ function applyStatus(status) {
   if (!status.open) { const next = closedView(status.reason); setView(next, closedLine(next, status.policy)); return; }
   if (cooldownNow() > 0) { setView('ended'); return; }
   if (!ticket && dailyUsedUp()) { setView('daily', '내일 다시 볼 수 있어요.'); return; }
-  if (!status.hasFrame || status.stale) { setView('offline', offlineLine(status)); return; }
-  if (view === 'outside') { render(); return; }      // 다시 시도를 누를 때까지 안내를 둔다
+  if (status.stale) { setView('offline', offlineLine(status)); return; }
+  if (view === 'outside' || view === 'quota') { render(); return; }      // 다시 시도를 누를 때까지 안내를 둔다
   setView('idle');
 }
 
@@ -470,6 +473,10 @@ function refuse(result) {
     daily = { left: 0, at: now() };
     dropImage();
     setView('daily', '내일 다시 볼 수 있어요.');
+  } else if (reason === 'quota') {
+    dropTicket();
+    dropImage();
+    setView('quota', '내일 다시 볼 수 있어요.');
   } else if (reason === 'outside') {
     const hadPlace = Boolean(place);
     place = null;
@@ -515,7 +522,7 @@ async function renewKey(mine) {
   viewKeyAt = now() - KEY_RENEW + 15000;           // 연결 문제: 15초 뒤에 다시 시도한다
 }
 
-// ── 화면 받기 ──
+// ── 사진 받기 ──
 async function start() {
   if (busy || opening) return;
   if (offlinePreview) { setView('error', '배포된 사이트에서 이용해 주세요.'); return; }
@@ -548,13 +555,14 @@ async function start() {
 function openFrames() {
   opening = true;
   pollFails = 0;
+  misses = 0;
+  statusAt = now();
   const mine = ++generation;
-  wantSeq = 0;
   clearInterval(pollTimer);
   clearTimeout(connectTimer);
   connectTimer = setTimeout(() => { if (mine === generation && opening) framesFailed(); }, CONNECT_TIMEOUT);
-  pollTimer = setInterval(poll, pollIntervalMs);
-  poll();
+  pollTimer = setInterval(tick, FRAME_EVERY);
+  tick();
 }
 
 function goLive() {
@@ -562,52 +570,44 @@ function goLive() {
   pending = false;
   clearTimeout(connectTimer);
   started = true;
-  stopVideo();                 // 멈췄다 다시 보는 것이면 가장 새 사진부터 보이고, 영상은 새로 잇는다
   setView('live');
   wake();
-  startVideo();
 }
 
-// 새 화면 받기를 멈춘다. 이미 떠 있는 사진은 그대로 둔다.
+// 새 사진 받기를 멈춘다. 이미 떠 있는 사진은 그대로 둔다.
 function closeFrames() {
   generation += 1;
   opening = false;
   pending = false;
-  wantSeq = 0;
   clearTimeout(connectTimer);
   clearInterval(pollTimer);
-  haltVideo();
 }
 
-// 떠 있던 사진과 영상을 지운다. 일시 정지가 아닌 까닭으로 닫힐 때 쓴다.
+// 떠 있던 사진을 지운다. 일시 정지가 아닌 까닭으로 닫힐 때 쓴다.
 function dropImage() {
   image.removeAttribute('src');
-  loadedSeq = 0;
-  stopVideo();
+  if (photoUrl) { URL.revokeObjectURL(photoUrl); photoUrl = ''; }
 }
 
-// 사진은 먼저 따로 받아 두고, 다 받으면 화면의 것과 바꾼다. 주소는 서버가 준 번호만 붙인 고정 경로다.
-function loadFrame(seq, mine) {
-  if (!validSeq(seq) || seq === wantSeq) return;
-  wantSeq = seq;
+// 받은 사진을 화면에 올리고, 앞의 사진은 곧바로 버린다. 사진은 이 화면의 메모리에만 있다.
+function showPhoto(blob, mine) {
+  const next = URL.createObjectURL(blob);
   const buffer = new Image();
   buffer.decoding = 'async';
   buffer.onload = () => {
-    if (mine !== generation || seq !== wantSeq) return;
-    wantSeq = 0;
-    image.src = buffer.src;
-    loadedSeq = seq;
+    if (mine !== generation) { URL.revokeObjectURL(next); return; }
+    const old = photoUrl;
+    photoUrl = next;
+    image.src = next;
+    if (old) URL.revokeObjectURL(old);
+    seen = { age: 0, at: now() };
     if (opening) goLive();
   };
-  buffer.onerror = () => {
-    if (mine !== generation || seq !== wantSeq) return;
-    wantSeq = 0;
-    if (opening) framesFailed();
-  };
-  buffer.src = `/api/frame?v=${encodeURIComponent(seq)}&k=${encodeURIComponent(viewKey)}`;
+  buffer.onerror = () => { URL.revokeObjectURL(next); };
+  buffer.src = next;
 }
 
-// 화면이 열리지 않았다. 까닭(카메라 꺼짐, 연결 끊김 등)을 서버에 물어본다.
+// 화면이 열리지 않거나 사진이 끊겼다. 까닭(카메라 꺼짐, 연결 끊김 등)을 서버에 물어본다.
 async function framesFailed() {
   const resuming = view === 'paused';
   holdTicket();
@@ -615,6 +615,7 @@ async function framesFailed() {
   tellPause();                               // 화면이 나오지 않는 동안에는 시간을 쓰지 않는다
   if (resuming) { render(); return; }        // 멈춘 화면으로 두고, 다시 보기를 누르면 이어진다
   leaveFullscreen();
+  dropImage();
   busy = true;
   let result = null;
   try { result = await api('/api/status'); } catch {}
@@ -622,8 +623,8 @@ async function framesFailed() {
   const status = result && result.ok && result.data;
   if (status) noteStatus(status);
   if (status && !status.open) { const next = closedView(status.reason); setView(next, closedLine(next, status.policy)); }
-  else if (status && (!status.hasFrame || status.stale)) setView('offline', offlineLine(status));
-  else setView('error', '화면을 불러오지 못했어요. 잠시 뒤에 다시 시도해 주세요.');
+  else if (status && status.stale) setView('offline', offlineLine(status));
+  else setView('error', '사진이 아직 오지 않았어요. 잠시 뒤에 다시 눌러 주세요.');
 }
 
 function pause() {
@@ -638,20 +639,15 @@ function leaveFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 
-// 보는 동안 정해진 간격으로: 새 사진이 있는지, 카메라가 꺼지거나 끊기지 않았는지 확인한다.
-async function poll() {
-  if (!(view === 'live' || opening) || pollingFor === generation) return;
-  const mine = generation;
+// 보는 동안 가끔: 운영이 끝났는지, 재고 표시가 바뀌었는지 확인한다. 사진은 tick 이 따로 받는다.
+async function checkStatus(mine) {
+  if (pollingFor === mine) return;
   pollingFor = mine;
+  statusAt = now();
   let result = null;
   try { result = await api('/api/status'); } catch {}
   if (pollingFor === mine) pollingFor = -1;
-  if (mine !== generation) return;
-  if (!result || !result.ok || !result.data) {
-    if (++pollFails >= 3) { holdTicket(); closeFrames(); leaveFullscreen(); dropImage(); setView('error', '잠시 뒤에 다시 시도해 주세요.'); tellPause(); }
-    return;
-  }
-  pollFails = 0;
+  if (mine !== generation || !result || !result.ok || !result.data) return;
   const status = result.data;
   noteStatus(status);
   if (!status.open) {
@@ -661,169 +657,34 @@ async function poll() {
     tellPause();
     return;
   }
-  if (!status.hasFrame || status.stale) {
-    holdTicket(); closeFrames(); leaveFullscreen(); dropImage();
-    setView('offline', offlineLine(status));
-    tellPause();
-    return;
-  }
-  if (view === 'live' && now() - viewKeyAt > KEY_RENEW) renewKey(mine);
-  if (view === 'live') { if (videoOn) startVideo(); else stopVideo(); }
-  // 영상이 나오는 동안에는 사진을 받지 않는다(데이터 절약). 영상이 끊기면 다음 확인 때부터 다시 받는다.
-  if (status.frameSeq !== loadedSeq) { if (opening || !videoShown) loadFrame(status.frameSeq, mine); }
-  else if (opening && image.naturalWidth > 0) goLive();
   render();
 }
 
-// ── 영상(H.264) ──
-// 관리자가 영상 송출을 켜 두었고 브라우저가 지원하면, 사진 위에 영상을 겹쳐 보여 준다.
-// 받는 곳은 같은 사이트의 /api/live 하나뿐이고, 서버가 준 번호와 열쇠만 붙인다.
-// 영상이 오지 않거나(하루 한도, 파이 준비 중) 재생이 안 되면 아래의 사진이 그대로 보인다.
-const MediaSourceKind = window.ManagedMediaSource || window.MediaSource;
-const VIDEO_POLL = 2000;          // 조각 길이와 같다
-const VIDEO_STALE = 8000;
-const PIECE_BLOCK = 30;           // 서버가 조각 열쇠를 나누는 단위
-const PIECE_KEY_RE = /^[0-9a-f]{24}$/;
-let videoRun = 0, videoTimer = 0, videoBusy = false, videoShown = false, videoBroken = false, videoFails = 0, videoStall = 0;
-let videoEpoch = null, videoMedia = null, videoBuffer = null, videoQueue = [], videoNext = 0, videoUrl = '';
-
-function showVideo(on) {
-  if (videoShown === on) return;
-  videoShown = on;
-  player.classList.toggle('has-video', on);
-}
-
-function resetVideo() {
-  videoEpoch = null;
-  videoBuffer = null;
-  videoQueue = [];
-  if (videoMedia && videoMedia.readyState === 'open') { try { videoMedia.endOfStream(); } catch {} }
-  videoMedia = null;
-  if (videoUrl) { URL.revokeObjectURL(videoUrl); videoUrl = ''; }
-  if (video.hasAttribute('src')) { video.removeAttribute('src'); try { video.load(); } catch {} }
-}
-
-// 받기만 멈춘다. 마지막 장면은 그대로 둔다(일시 정지).
-function haltVideo() {
-  videoRun += 1;
-  clearInterval(videoTimer);
-  clearTimeout(videoStall);
-  videoTimer = 0;
-  videoBusy = false;
-  try { video.pause(); } catch {}
-}
-
-function stopVideo() {
-  haltVideo();
-  showVideo(false);
-  resetVideo();
-}
-
-function startVideo() {
-  if (videoTimer || !videoOn || videoBroken || !MediaSourceKind || view !== 'live') return;
-  videoTimer = setInterval(videoTick, VIDEO_POLL);
-  videoTick();
-}
-
-async function getPiece(query) {
-  const response = await fetch(`/api/live?${query}`, { credentials: 'omit' });
-  return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
-}
-
-function pumpVideo() {
-  if (!videoBuffer || videoBuffer.updating || !videoQueue.length) return;
-  try { videoBuffer.appendBuffer(videoQueue.shift()); } catch { videoFailed(); }
-}
-
-function trimVideo() {
-  if (!videoBuffer || videoBuffer.updating || !video.buffered.length) return;
-  const end = video.buffered.end(video.buffered.length - 1), start = video.buffered.start(0);
-  if (end - video.currentTime > 6) video.currentTime = end - 2.5;         // 너무 뒤처지면 따라잡는다
-  if (video.currentTime - start > 30) { try { videoBuffer.remove(start, video.currentTime - 10); } catch {} }
-}
-
-// 재생이 안 된다: 사진으로 돌아간다. 거듭 안 되면 이 화면에서는 영상을 더 시도하지 않는다.
-function videoFailed() {
-  videoFails += 1;
-  if (videoFails >= 3) videoBroken = true;
-  const again = !videoBroken && view === 'live';
-  stopVideo();
-  if (again) startVideo();
-}
-
-async function openVideo(meta, keys, mine) {
-  resetVideo();
-  const type = `video/mp4; codecs="${/^avc1\.[0-9a-f]{6}$/.test(meta.codec) ? meta.codec : 'avc1.64001f'}"`;
-  if (!MediaSourceKind.isTypeSupported(type)) { videoBroken = true; return false; }
-  const media = new MediaSourceKind();
-  videoMedia = media;
-  video.disableRemotePlayback = true;
-  videoUrl = URL.createObjectURL(media);
-  video.src = videoUrl;
-  const opened = await new Promise((resolve) => {
-    media.addEventListener('sourceopen', () => resolve(true), { once: true });
-    setTimeout(() => resolve(false), 5000);
-  });
-  if (mine !== videoRun || videoMedia !== media) return false;
-  if (!opened) { videoFailed(); return false; }
-  try { videoBuffer = media.addSourceBuffer(type); } catch { videoFailed(); return false; }
-  videoBuffer.mode = 'sequence';
-  videoBuffer.addEventListener('updateend', () => { trimVideo(); pumpVideo(); });
-  const init = await getPiece(`e=${meta.epoch}&init=1&k=${keys.init}`);
-  if (mine !== videoRun || videoMedia !== media) return false;
-  if (!init) { resetVideo(); return false; }
-  videoQueue.push(init);
-  videoEpoch = meta.epoch;
-  videoNext = meta.seq;          // 가장 새 조각부터 본다
-  pumpVideo();
-  return true;
-}
-
-async function videoTick() {
-  if (videoBusy || view !== 'live' || !viewKey) return;
-  const mine = videoRun;
-  videoBusy = true;
+// 보는 동안 1초마다: 가장 새 사진 한 장을 받는다. 주소는 열쇠만 붙인 고정 경로이고, 브라우저에 저장하지 않는다.
+async function tick() {
+  if (!(view === 'live' || opening)) return;
+  const mine = generation;
+  if (view === 'live' && now() - viewKeyAt > KEY_RENEW) renewKey(mine);
+  if (now() - statusAt > STATUS_WHILE_LIVE) checkStatus(mine);
+  if (fetchingFor === mine || !viewKey) return;          // 앞의 요청이 아직 끝나지 않았으면 이번은 건너뛴다
+  fetchingFor = mine;
+  let response = null, blob = null;
   try {
-    const response = await fetch(`/api/live?meta=1&k=${encodeURIComponent(viewKey)}`, { cache: 'no-store', credentials: 'omit' });
-    if (mine !== videoRun) return;
-    if (response.status === 401) { viewKeyAt = 0; return; }               // 열쇠가 낡았다: 다음 확인 때 새로 받는다
-    const data = response.ok ? await response.json() : null;
-    if (mine !== videoRun || !data || !data.ok) return;
-    const meta = data.live, keys = data.keys;
-    const usable = data.enabled && !data.over && meta && data.ageMs <= VIDEO_STALE && keys
-      && Number.isSafeInteger(meta.epoch) && Number.isSafeInteger(meta.seq) && Number.isSafeInteger(keys.block)
-      && PIECE_KEY_RE.test(keys.init) && PIECE_KEY_RE.test(keys.piece);
-    if (!usable) { showVideo(false); return; }                            // 영상이 없다: 사진을 보여 준다
-    if (meta.epoch !== videoEpoch && !(await openVideo(meta, keys, mine))) return;
-    if (meta.seq - videoNext > 4) videoNext = meta.seq - 1;               // 많이 밀렸으면 건너뛴다
-    while (videoNext <= meta.seq && mine === videoRun) {
-      const n = videoNext, block = Math.floor(n / PIECE_BLOCK);
-      videoNext += 1;
-      const key = block === keys.block ? keys.piece : block === keys.block - 1 && PIECE_KEY_RE.test(keys.previous) ? keys.previous : '';
-      if (!key) continue;
-      const bytes = await getPiece(`e=${meta.epoch}&n=${n}&k=${key}`);
-      if (mine !== videoRun) return;
-      if (!bytes) continue;                                               // 이미 지워졌으면 건너뛴다
-      videoQueue.push(bytes);
-      pumpVideo();
-    }
-    video.play().catch(() => {});
-  } catch {} finally {
-    if (mine === videoRun) videoBusy = false;
+    response = await fetch(`/api/frame?k=${encodeURIComponent(viewKey)}`, { cache: 'no-store', credentials: 'omit' });
+    if (response.ok) blob = await response.blob();
+  } catch {}
+  if (fetchingFor === mine) fetchingFor = -1;
+  if (mine !== generation) return;
+  if (blob && blob.size > 0) { pollFails = 0; misses = 0; showPhoto(blob, mine); return; }
+  if (!response) {                                       // 서버에 닿지 못했다
+    if (++pollFails >= 5) { holdTicket(); closeFrames(); leaveFullscreen(); dropImage(); setView('error', '잠시 뒤에 다시 시도해 주세요.'); tellPause(); }
+    return;
   }
+  pollFails = 0;
+  if (response.status === 403) { viewKeyAt = 0; if (view === 'live') renewKey(mine); return; }   // 열쇠가 낡았다: 새로 받는다
+  if (response.status === 503) { framesFailed(); return; }                                       // 닫혔다: 까닭을 묻는다
+  if (view === 'live' && ++misses >= MISS_LIMIT) framesFailed();                                 // 사진이 오지 않는다
 }
-
-video.addEventListener('playing', () => {
-  clearTimeout(videoStall);
-  if (view === 'live' && videoMedia) { videoFails = 0; showVideo(true); render(); }
-});
-// 받아 둔 영상을 다 써서 멈췄다: 5초 넘게 이어지면 사진으로 돌아간다. 다시 재생되면 영상이 돌아온다.
-video.addEventListener('waiting', () => {
-  clearTimeout(videoStall);
-  videoStall = setTimeout(() => { showVideo(false); render(); }, 5000);
-});
-video.addEventListener('error', () => { if (videoMedia) videoFailed(); });
-
 
 // 시청권 시간이 다 됐다. 쉬는 시간을 센다.
 function endTicket() {

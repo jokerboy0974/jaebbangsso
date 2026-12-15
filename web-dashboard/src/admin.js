@@ -23,13 +23,10 @@ const cooldownSecondsInput = $('#cooldownSecondsInput');
 
 const bcHeightInput = $('#bcHeight');
 const bcQualityInput = $('#bcQuality');
-const bcIntervalInput = $('#bcInterval');
-const bcThresholdInput = $('#bcThreshold');
 const bcCropWhole = $('#bcCropWhole');
-const bcVideoInput = $('#bcVideo');
-const bcVideoFpsInput = $('#bcVideoFps');
-const bcVideoKbpsInput = $('#bcVideoKbps');
-const bcVideoDailyInput = $('#bcVideoDaily');
+const bcDailyInput = $('#bcDaily');
+const bcEstimate = $('#bcEstimate');
+const cropLoadBtn = $('#cropLoadBtn');
 const ttEnabledInput = $('#ttEnabled');
 const ttLeadInput = $('#ttLead');
 const ttList = $('#ttList');
@@ -470,9 +467,10 @@ function renderLiveSummary(data) {
     $('#deviceConnText').textContent = `정상 연결 (${dev.ageSeconds ?? 0}초 전)`;
   }
 
-  $('#deviceFrameText').textContent = dev.frameSeq
-    ? `#${dev.frameSeq}${dev.sample ? ' (합성)' : ''}`
-    : '없음';
+  // 사진은 보는 사람이 있을 때만 올라온다. 사이트에는 사진이 남지 않고, 마지막으로 받은 때만 적혀 있다.
+  $('#deviceFrameText').textContent = dev.capturedAt
+    ? `${new Date(dev.capturedAt).toLocaleTimeString('ko-KR')}${dev.sample ? ' (합성)' : ''}`
+    : '아직 없음 (보는 사람이 있을 때만 올라옴)';
   $('#deviceInventoryText').textContent =
     typeof dev.filledCount === 'number'
       ? `${dev.filledCount} / ${dev.totalSlots || 28}칸`
@@ -534,14 +532,29 @@ function populateBroadcast(broadcast) {
   const b = broadcast || {};
   bcHeightInput.value = String(b.height ?? 720);
   bcQualityInput.value = String(b.quality ?? 70);
-  bcIntervalInput.value = String(b.intervalSeconds ?? 2);
-  bcThresholdInput.value = String(b.threshold ?? 3);
   setCropInputs(Array.isArray(b.crop) ? b.crop : null);
-  bcVideoInput.checked = Boolean(b.video);
-  bcVideoFpsInput.value = String(b.videoFps ?? 15);
-  bcVideoKbpsInput.value = String(b.videoKbps ?? 300);
-  bcVideoDailyInput.value = String(b.videoDailyMinutes ?? 60);
+  bcDailyInput.value = String(b.dailyMinutes ?? 45);
+  renderEstimate();
 }
+
+// 하루 송출 시간을 다 쓴다고 할 때 한 달(등교일 22일) 동안 저장소가 주고받는 양을 어림한다.
+// 사진 1장은 저장소에 한 번 쓰이고 1초에 한 번 읽힌다(글자로 바꿔 넣어 1.37배). 명령은 1초에 약 3.5회.
+let lastPhotoBytes = 0;
+function renderEstimate() {
+  const minutes = Number(bcDailyInput.value);
+  if (!Number.isFinite(minutes) || minutes <= 0) { bcEstimate.textContent = ''; return; }
+  const seconds = minutes * 60 * 22;
+  const commands = Math.round((seconds * 3.5) / 10000);
+  if (!lastPhotoBytes) {
+    bcEstimate.textContent = `다 쓰면 한 달 명령 약 ${commands}만 회(무료 50만 회). 데이터 양은 사진이 한 번 올라온 뒤에 어림해 보여 줍니다.`;
+    return;
+  }
+  const gb = (seconds * lastPhotoBytes * 1.37 * 2) / 1e9;
+  const tight = gb > 8 || commands > 40;
+  bcEstimate.textContent = `지금 사진 크기(약 ${Math.round(lastPhotoBytes / 1024)} KB)로 다 쓰면 한 달 약 ${gb.toFixed(1)} GB(무료 10 GB) · 명령 약 ${commands}만 회(무료 50만 회)`
+    + (tight ? ' · 한도에 가깝습니다. 시간을 줄이거나 영상 높이·품질을 낮추세요.' : '');
+}
+bcDailyInput.addEventListener('input', renderEstimate);
 
 function renderBroadcastState(data) {
   const broadcast = data.broadcast || {};
@@ -553,7 +566,7 @@ function renderBroadcastState(data) {
   if (!revision) {
     text = '아직 저장한 송출 설정이 없습니다. 파이는 자체 설정으로 올리고 있습니다.';
   } else if (applied === revision) {
-    text = `파이에 적용됨 · 지금 올라오는 사진 ${dev.width || '?'}×${dev.height || '?'}${dev.bytes ? ` · 약 ${Math.round(dev.bytes / 1024)} KB` : ''}`;
+    text = dev.width ? `파이에 적용됨 · 마지막으로 올라온 사진 ${dev.width}×${dev.height || '?'}${dev.bytes ? ` · 약 ${Math.round(dev.bytes / 1024)} KB` : ''}` : '파이에 적용됨 · 보는 사람이 생기면 이 설정으로 사진을 올립니다.';
     state = 'applied';
   } else if (!data.open) {
     text = '저장됨 · 지금은 카메라가 꺼져 있습니다. 다시 열리면 파이가 이 설정으로 올립니다.';
@@ -565,24 +578,65 @@ function renderBroadcastState(data) {
   broadcastAppliedText.textContent = text;
   broadcastAppliedText.dataset.state = state;
 
+  if (dev.bytes && dev.bytes !== lastPhotoBytes) { lastPhotoBytes = dev.bytes; renderEstimate(); }
+
   // 지금 사진이 화면 전체일 때만 그 위에서 영역을 끌어서 고를 수 있다.
   photoIsWhole = Boolean(revision) && applied === revision && !Array.isArray(broadcast.crop);
-  const canShow = Boolean(data.open && dev.hasFrame && dev.frameSeq);
-  if (canShow) {
-    const src = `/api/frame?v=${encodeURIComponent(Number(dev.frameSeq) || 0)}`;
-    if (cropImage.getAttribute('src') !== src) cropImage.src = src;
-    cropPreview.hidden = false;
-  } else {
-    cropPreview.hidden = true;
-  }
-  cropPreview.dataset.drag = String(photoIsWhole && canShow);
-  if (!canShow) cropHint.textContent = '공개 중이고 파이가 사진을 올리고 있을 때 미리보기가 나옵니다. 숫자로는 언제든 정할 수 있습니다.';
-  else if (photoIsWhole) cropHint.textContent = '사진 위를 끌어서 영역을 고를 수 있습니다. 저장해야 적용됩니다.';
-  else cropHint.textContent = '지금 사진은 화면 전체가 아닐 수 있습니다. 끌어서 고르려면 "카메라 화면 전체를 내보내기"로 저장하고, 파이에 적용된 뒤 다시 고르세요.';
+  siteOpen = Boolean(data.open);
+  cropLoadBtn.disabled = !siteOpen || cropLoading;
+  if (!siteOpen) dropCropPhoto();
+  renderCropHint();
   renderCrop();
 }
 
-cropImage.addEventListener('error', () => { cropPreview.hidden = true; renderCrop(); });
+// 영역 미리보기 사진. 사이트에는 사진이 남아 있지 않으므로, 버튼을 누르면 파이에 사진을 청해 한 장 받아 온다.
+// 받은 사진은 이 화면의 메모리에만 두고, 새로 받거나 화면이 닫히면 버린다.
+let siteOpen = false, cropLoading = false, cropPhotoUrl = '';
+function dropCropPhoto() {
+  if (cropPhotoUrl) { URL.revokeObjectURL(cropPhotoUrl); cropPhotoUrl = ''; }
+  cropImage.removeAttribute('src');
+  cropPreview.hidden = true;
+}
+function renderCropHint(note = '') {
+  const shown = Boolean(cropPhotoUrl);
+  cropPreview.dataset.drag = String(photoIsWhole && shown);
+  if (note) cropHint.textContent = note;
+  else if (!siteOpen) cropHint.textContent = '카메라가 공개 중일 때 "지금 사진 불러오기"로 미리보기를 받을 수 있습니다. 숫자로는 언제든 정할 수 있습니다.';
+  else if (!shown) cropHint.textContent = '"지금 사진 불러오기"를 누르면 파이가 사진을 한 장 보내 줍니다(몇 초 걸립니다).';
+  else if (photoIsWhole) cropHint.textContent = '사진 위를 끌어서 영역을 고를 수 있습니다. 저장해야 적용됩니다.';
+  else cropHint.textContent = '지금 사진은 화면 전체가 아닐 수 있습니다. 끌어서 고르려면 "카메라 화면 전체를 내보내기"로 저장하고, 파이에 적용된 뒤 다시 불러오세요.';
+}
+async function loadCropPhoto() {
+  if (cropLoading || !siteOpen) return;
+  cropLoading = true;
+  cropLoadBtn.disabled = true;
+  renderCropHint('파이에 사진을 청하는 중입니다…');
+  let blob = null;
+  for (let attempt = 0; attempt < 12 && !blob; attempt += 1) {      // 파이가 알아채고 보내기까지 몇 초 걸린다
+    try {
+      const response = await fetch('/api/frame', { cache: 'no-store', credentials: 'same-origin' });
+      if (response.ok) blob = await response.blob();
+      else if (response.status !== 404) break;
+    } catch { break; }
+    if (!blob) await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  cropLoading = false;
+  cropLoadBtn.disabled = !siteOpen;
+  if (!blob || !blob.size) {
+    renderCropHint('사진을 받지 못했습니다. 카메라가 공개 중인지, 파이가 연결돼 있는지, 오늘 송출 시간이 남았는지 확인하세요.');
+    return;
+  }
+  const old = cropPhotoUrl;
+  cropPhotoUrl = URL.createObjectURL(blob);
+  cropImage.src = cropPhotoUrl;
+  if (old) URL.revokeObjectURL(old);
+  cropPreview.hidden = false;
+  renderCropHint();
+  renderCrop();
+}
+cropLoadBtn.addEventListener('click', loadCropPhoto);
+
+cropImage.addEventListener('error', dropCropPhoto);
 bcCropWhole.addEventListener('change', renderCrop);
 for (const el of cropInputs) el.addEventListener('input', renderCrop);
 
@@ -843,13 +897,8 @@ settingsForm.addEventListener('submit', async (event) => {
     broadcast: {
       height: Number(bcHeightInput.value),
       quality: Number(bcQualityInput.value),
-      intervalSeconds: Number(bcIntervalInput.value),
-      threshold: Number(bcThresholdInput.value),
       crop: cropChoice.crop,
-      video: bcVideoInput.checked,
-      videoFps: Number(bcVideoFpsInput.value),
-      videoKbps: Number(bcVideoKbpsInput.value),
-      videoDailyMinutes: Number(bcVideoDailyInput.value),
+      dailyMinutes: Number(bcDailyInput.value),
     },
     timetable: timetableChoice.timetable,
     access: accessChoice,

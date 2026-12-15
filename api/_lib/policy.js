@@ -40,10 +40,10 @@ export function getTimetable(policy) {
  * `revision` is 0 until an admin saves them once; the Pi leaves its own settings alone until then.
  * `crop` is [left, top, width, height] in percent of the full camera picture, or null.
  */
-// `video`: H.264 live video prototype (admin-only preview). Off unless an admin turns it on.
-// `videoFps` / `videoKbps`: frame rate and target bitrate of that prototype video.
-// `videoDailyMinutes`: how many minutes of video the Pi may send per day (the free plans cannot carry more).
-export const DEFAULT_BROADCAST = { height: 720, quality: 70, intervalSeconds: 2, threshold: 3, crop: null, video: false, videoFps: 15, videoKbps: 300, videoDailyMinutes: 60, revision: 0 };
+// The Pi sends one photo a second while somebody is watching; there is no other way of sending.
+// `dailyMinutes`: how many minutes a day the Pi may send photos (the free plans cannot carry more).
+// It is enforced by the site, so the Pi does not need it.
+export const DEFAULT_BROADCAST = { height: 720, quality: 70, crop: null, dailyMinutes: 45, revision: 0 };
 
 export function getBroadcast(policy) {
   const stored = policy && typeof policy.broadcast === 'object' && policy.broadcast ? policy.broadcast : {};

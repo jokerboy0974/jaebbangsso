@@ -69,7 +69,8 @@ export function createStatusHandler(deps = {}) {
         access: { mode: getAccess(policy).mode },
       },
       {
-        'Cache-Control': 'public, s-maxage=2, stale-while-revalidate=3',
+        // Photos carry the live picture now; this answer only says open or closed, so it may be a little older.
+        'Cache-Control': 'public, s-maxage=4, stale-while-revalidate=4',
       }
     );
   };

@@ -14,6 +14,8 @@ import {
 import { MIN_GRANT_SECONDS, dailyLeft, describe, saveSession, settleViewer, viewerKeys } from './_lib/watchSession.js';
 import { checkAccess, validCoords } from './_lib/access.js';
 import { makeViewKey } from './_lib/viewKey.js';
+import { getBroadcast } from './_lib/policy.js';
+import { WANT_KEY, WANT_TTL, limitUnits, usedKey } from './_lib/photo.js';
 
 export function createWatchHandler(deps = {}) {
   return async function handler(req, res) {
@@ -77,6 +79,19 @@ export function createWatchHandler(deps = {}) {
       );
     }
 
+    const { dateStr } = getKstParts(new Date(currentMs));
+
+    // The Pi may send photos for a limited time a day. Once that is used up nobody can start watching.
+    const sentUnits = Number(await store.get(usedKey(dateStr))) || 0;
+    if (sentUnits >= limitUnits(getBroadcast(policy).dailyMinutes)) {
+      return sendJson(
+        res,
+        429,
+        { ok: false, reason: 'quota', message: '오늘 카메라를 보여 줄 수 있는 시간을 모두 썼어요. 내일 다시 볼 수 있어요.' },
+        noStore
+      );
+    }
+
     const cookies = parseCookies(req.headers?.cookie);
     let viewerId = cookies.jb_vid;
     const extraHeaders = { ...noStore };
@@ -87,11 +102,7 @@ export function createWatchHandler(deps = {}) {
     }
 
     const viewerHash = hashViewerId(viewerId, env.WATCH_TOKEN_SECRET);
-    const { dateStr } = getKstParts(new Date(currentMs));
     const keys = viewerKeys(viewerHash, dateStr);
-
-    const rawMeta = await store.get('jb:latest_meta');
-    const meta = rawMeta ? JSON.parse(rawMeta) : null;
 
     // Charge what was watched since the last request; close the session if it ran out.
     const viewer = await settleViewer(store, keys, policy, currentMs);
@@ -143,14 +154,16 @@ export function createWatchHandler(deps = {}) {
       await saveSession(store, keys, session);
     }
 
+    // Somebody is watching: the Pi starts sending a photo a second within a few seconds.
+    await store.set(WANT_KEY, String(currentMs), { ex: WANT_TTL });
+
     return sendJson(
       res,
       200,
       {
         ok: true,
         ...describe(session, policy, viewer.usedSeconds, currentMs),
-        frameSeq: meta?.seq || 0,
-        // Needed to fetch pictures and video; valid for two to three minutes.
+        // Needed to fetch photos; valid for two to three minutes.
         viewKey: makeViewKey(env, currentMs),
       },
       extraHeaders
