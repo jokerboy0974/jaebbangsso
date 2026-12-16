@@ -23,6 +23,14 @@ export class MemoryStore {
     return entry ? entry.value : null;
   }
 
+  /** Several keys in one command. */
+  async mget(keys) {
+    return keys.map((key) => {
+      const entry = this._getEntry(key);
+      return entry ? entry.value : null;
+    });
+  }
+
   async set(key, value, options = {}) {
     const ex = Number(options.ex);
     const expiresAt = Number.isFinite(ex) && ex > 0 ? this._now() + ex * 1000 : null;
@@ -77,6 +85,12 @@ export class UpstashStore {
 
   async get(key) {
     return this._cmd(['GET', key]);
+  }
+
+  /** Several keys in one command (it counts as one against the plan's monthly commands). */
+  async mget(keys) {
+    const result = await this._cmd(['MGET', ...keys]);
+    return Array.isArray(result) ? result : keys.map(() => null);
   }
 
   async set(key, value, options = {}) {

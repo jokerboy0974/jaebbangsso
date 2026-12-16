@@ -178,6 +178,11 @@ let viewKey = '', viewKeyAt = 0;   // 사진을 받을 때 붙이는 열쇠와 �
 let renewing = false;
 let changeAt = 0, changeDue = 0;   // 다음에 열리거나 닫히는 시각(서버 시각 / 이 기기 시계로 옮긴 값)
 let place = null;                  // { lat, lng, accuracy, at } 학교 안인지 확인할 때만 쓰는 위치
+let policyNow = null;              // 마지막 상태 응답의 운영 시간 등(안내 문구에 쓴다)
+let serverDay = 0;                 // 서버 시각으로 본 한국 날짜 번호. 바뀌면 하루 한도를 새로 센다
+let notedAt = -Infinity;           // 상태 응답을 마지막으로 받은 때
+const STATUS_FRESH = 15000;        // 이보다 오래된 상태만 알고 있으면 시청을 청하기 전에 다시 묻는다
+const FRAME_TIMEOUT = 4000;        // 사진 한 장을 이보다 오래 기다리지 않는다
 const KEY_RE = /^\d{1,12}\.[0-9a-f]{32}$/;
 const KEY_RENEW = 80000;           // 열쇠는 2~3분 동안만 통한다. 그 전에 새로 받는다
 const PLACE_KEEP = 5 * 60 * 1000;
@@ -402,7 +407,8 @@ function closedLine(next, policy) {
   if (next === 'camera_off') return '관리자가 카메라를 잠시 꺼 두었어요.';
   if (next === 'holiday') return '다음 등교일에 다시 열려요.';
   if (next === 'in_class') return changeAt ? `${hhmm(changeAt)}에 다시 열려요.` : '쉬는 시간과 점심시간에 열려요.';
-  const opens = (policy && policy.opens) || '08:00', closes = (policy && policy.closes) || '17:00';
+  const hours = policy || policyNow;
+  const opens = (hours && hours.opens) || '08:00', closes = (hours && hours.closes) || '17:00';
   return `운영 시간 ${opens} ~ ${closes}`;
 }
 function offlineLine(status) {
@@ -413,13 +419,25 @@ function offlineLine(status) {
 // 상태 응답에서 화면과 상관없이 늘 받아 두는 것들.
 function noteStatus(status) {
   known = true;
+  notedAt = now();
   const policy = status.policy || {};
+  policyNow = policy;
+  if (Number.isFinite(status.serverNow)) {
+    const day = Math.floor((status.serverNow + 9 * 3600000) / 86400000);
+    // 날이 바뀌었으면 어제 다 쓴 하루 한도 안내를 거둔다(실제 한도는 서버가 다시 알려 준다).
+    if (serverDay && day !== serverDay && !ticket && !running()) daily = null;
+    serverDay = day;
+  }
   const pick = (value, fallback) => (Number.isFinite(value) && value > 0 ? value : fallback);
   limits = {
     watchSeconds: pick(policy.watchSeconds, limits.watchSeconds),
     cooldownSeconds: pick(policy.cooldownSeconds, limits.cooldownSeconds),
     dailySeconds: pick(policy.dailySeconds, limits.dailySeconds),
   };
+  // 안내 글의 시청 시간도 관리자가 정한 값을 따른다.
+  const aboutLimit = $('#aboutLimit');
+  const limitText = `한 번에 ${short(limits.watchSeconds)}, 하루 ${words(limits.dailySeconds)}`;
+  if (aboutLimit && aboutLimit.textContent !== limitText) aboutLimit.textContent = limitText;
   pollIntervalMs = Math.min(10000, Math.max(1000, pick(policy.pollIntervalMs, pollIntervalMs)));
   if (!running()) seen = Number.isFinite(status.ageSeconds) ? { age: status.ageSeconds, at: now() } : null;
   const timed = Number.isFinite(status.nextChangeAt) && Number.isFinite(status.serverNow) && status.nextChangeAt > status.serverNow;
@@ -527,9 +545,25 @@ async function start() {
   if (busy || opening) return;
   if (offlinePreview) { setView('error', '배포된 사이트에서 이용해 주세요.'); return; }
   const resuming = view === 'paused';
+  // 연결이 끊겨 있었거나 한동안 상태를 묻지 않았으면, 시청을 청하기 전에 먼저 확인한다.
+  const retrying = !resuming && (view === 'offline' || view === 'error' || now() - notedAt > STATUS_FRESH);
   busy = true;
   if (resuming) { pending = true; render(); } else setView('connecting');
   let result = null;
+  if (retrying) {
+    // 카메라가 연결돼 있지 않으면 시청 시간을 쓰지 않고 안내만 한다.
+    let asked = null;
+    try { asked = await api('/api/status'); } catch {}
+    const status = asked && asked.ok && asked.data;
+    if (status) noteStatus(status);
+    if (!status || !status.open || status.stale) {
+      busy = false;
+      if (!status) setView('error', '잠시 뒤에 다시 시도해 주세요.');
+      else if (!status.open) { const next = closedView(status.reason); setView(next, closedLine(next, status.policy)); }
+      else setView('offline', offlineLine(status));
+      return;
+    }
+  }
   if (pauseSent) await pauseSent;                  // 앞서 보낸 "멈춤"이 서버에 닿은 뒤에 다시 시작한다
   try { result = await askWatch(); } catch {}
   if (wantsPlace(result)) {                        // 학교 Wi-Fi가 아니다: 위치로 학교 안인지 확인한다
@@ -670,7 +704,9 @@ async function tick() {
   fetchingFor = mine;
   let response = null, blob = null;
   try {
-    response = await fetch(`/api/frame?k=${encodeURIComponent(viewKey)}`, { cache: 'no-store', credentials: 'omit' });
+    // 응답이 오지 않는 요청 하나가 뒤의 사진을 모두 막지 않도록 기다리는 시간에 끝을 둔다.
+    const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(FRAME_TIMEOUT) : undefined;
+    response = await fetch(`/api/frame?k=${encodeURIComponent(viewKey)}`, { cache: 'no-store', credentials: 'omit', signal });
     if (response.ok) blob = await response.blob();
   } catch {}
   if (fetchingFor === mine) fetchingFor = -1;
@@ -682,7 +718,19 @@ async function tick() {
   }
   pollFails = 0;
   if (response.status === 403) { viewKeyAt = 0; if (view === 'live') renewKey(mine); return; }   // 열쇠가 낡았다: 새로 받는다
-  if (response.status === 503) { framesFailed(); return; }                                       // 닫혔다: 까닭을 묻는다
+  if (response.status === 503) {                                                                 // 닫혔다: 서버가 준 까닭을 따른다
+    let why = '';
+    try { why = String((await response.json()).reason || ''); } catch {}
+    if (mine !== generation) return;
+    if (['camera_off', 'closed_date', 'closed_hours', 'in_class'].includes(why)) {
+      const next = closedView(why);
+      holdTicket(); closeFrames(); leaveFullscreen(); dropImage();
+      changeAt = 0;                                      // 지난 전환 시각을 "다시 열리는 때"로 적지 않는다
+      setView(next, closedLine(next, null));
+      tellPause();
+    } else framesFailed();
+    return;
+  }
   if (view === 'live' && ++misses >= MISS_LIMIT) framesFailed();                                 // 사진이 오지 않는다
 }
 
@@ -788,9 +836,13 @@ setInterval(() => {
   }
   render();
 }, 250);
-// 카메라 창을 열어 둔 채 기다리는 동안에는 상태가 바뀌었는지 가끔 확인한다.
+// 기다리는 동안에는 상태가 바뀌었는지 가끔 확인한다.
 setInterval(() => {
-  if (!document.hidden && !cameraSection.hidden && view !== 'live' && view !== 'paused' && !opening && !busy) refreshStatus();
+  if (document.hidden || opening || busy || view === 'live') return;
+  // 멈춰 둔 화면: 그 사이 닫혔으면(수업 시작, 카메라 끔) 남아 있던 사진을 지우고 안내로 바꾼다.
+  if (view === 'paused') { checkStatus(generation); return; }
+  // 카메라 창을 열어 두었거나, 연결을 기다리는 안내가 떠 있으면 스스로 다시 확인한다.
+  if (!cameraSection.hidden || view === 'offline' || view === 'error') refreshStatus();
 }, IDLE_REFRESH);
 
 render();

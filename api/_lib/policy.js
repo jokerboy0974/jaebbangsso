@@ -126,9 +126,15 @@ export function nextChangeAt(policy, date = new Date(), horizonMinutes = 720) {
   return null;
 }
 
+export const SETTINGS_KEY = 'jb:settings';
+
 export async function getPolicy(store, env = process.env) {
+  return policyFromRaw(await store.get(SETTINGS_KEY), env);
+}
+
+/** The policy from the stored settings text (already read, for handlers that read several keys at once). */
+export function policyFromRaw(raw, env = process.env) {
   const merged = { ...DEFAULT_POLICY };
-  const raw = await store.get('jb:settings');
   if (raw) {
     try {
       Object.assign(merged, JSON.parse(raw));
@@ -153,7 +159,9 @@ export function parseCookies(header) {
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
+    if (!key) continue;
+    // A cookie that is not valid percent-encoding is kept as it is instead of failing the whole request.
+    try { out[key] = decodeURIComponent(val); } catch { out[key] = val; }
   }
   return out;
 }

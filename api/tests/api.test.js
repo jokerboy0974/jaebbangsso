@@ -285,7 +285,7 @@ test('frame serves only the newest photo, to key holders, without letting browse
 
 /** A store that counts the commands it is asked to run, by name. */
 function countingStore(inner) {
-  const counts = { get: 0, set: 0, incr: 0, expire: 0, del: 0 };
+  const counts = { get: 0, mget: 0, set: 0, incr: 0, expire: 0, del: 0 };
   const store = {};
   for (const name of Object.keys(counts)) {
     store[name] = (...args) => {
@@ -986,4 +986,75 @@ test('standby: with the site closed the Pi only reports that it waits, and the a
 
   currentMs += 900_000; // the Pi went silent: the note expires
   assert.equal((await device()).standbyAgeSeconds, null);
+});
+
+test('idle cost and reopening: one store command per beat and per status, and a waiting Pi counts as connected', async () => {
+  // 2026-12-14 is a Monday. 10:00 KST, inside a lesson (09:00~10:40, open from 10:35).
+  let currentMs = Date.UTC(2026, 11, 14, 1, 0, 0);
+  const memory = new MemoryStore(() => currentMs);
+  const { store, counts, total } = countingStore(memory);
+  const env = makeEnv({ CAMERA_ALWAYS_OPEN: 'false' });
+  const deps = { store, env, now: () => currentMs };
+  const deviceHandler = createDeviceFrameHandler(deps);
+  const statusHandler = createStatusHandler(deps);
+  const bearer = { authorization: `Bearer ${env.BREAD_DEVICE_TOKEN}` };
+  const beat = async (headers = {}) => {
+    const res = mockRes();
+    await deviceHandler({ method: 'POST', url: '/api/device/frame?heartbeat=1', headers: { ...bearer, ...headers }, body: '{}' }, res);
+    return res;
+  };
+  const status = async () => {
+    const res = mockRes();
+    await statusHandler({ method: 'GET', url: '/api/status', headers: {} }, res);
+    return res.json();
+  };
+  await memory.set('jb:settings', JSON.stringify({
+    timetable: { enabled: true, leadMinutes: 5, periods: [{ start: '09:00', end: '10:40' }] },
+  }));
+
+  // Status reads settings, the Pi's summary and its waiting note with one command.
+  let before = total();
+  const closed = await status();
+  assert.equal(closed.reason, 'in_class');
+  assert.equal(total() - before, 1);
+  assert.equal(counts.mget, 1);
+
+  // While closed the Pi says "waiting" every five minutes: one command each, after the first.
+  await beat({ 'x-camera': 'off' });
+  currentMs += 300_000;
+  before = total();
+  await beat({ 'x-camera': 'off' });
+  assert.equal(total() - before, 1);
+
+  // 10:35: the site opens. The Pi has not sent a normal beat yet, but its waiting note (10:33) is
+  // recent, so visitors are not told that the camera is disconnected.
+  currentMs = Date.UTC(2026, 11, 14, 1, 33, 0);
+  await beat({ 'x-camera': 'off' });
+  currentMs = Date.UTC(2026, 11, 14, 1, 35, 2);
+  const reopened = await status();
+  assert.equal(reopened.open, true);
+  assert.equal(reopened.stale, false);
+  assert.equal(reopened.hasFrame, false);
+
+  // Normal beats: the first one of a fresh function copy reads the summary once, later ones only write.
+  await beat();
+  before = total();
+  currentMs += 30_000;
+  await beat();
+  assert.equal(total() - before, 1);
+  assert.equal((await status()).stale, false);
+
+  // A Pi that went silent is reported as disconnected once both signs are old.
+  currentMs += 400_000;
+  assert.equal((await status()).stale, true);
+});
+
+test('a broken cookie does not fail the request', async () => {
+  const currentMs = Date.UTC(2026, 11, 14, 1, 0, 0);
+  const store = new MemoryStore(() => currentMs);
+  const env = makeEnv();
+  const watchHandler = createWatchHandler({ store, env, now: () => currentMs });
+  const res = mockRes();
+  await watchHandler({ method: 'POST', url: '/api/watch', headers: { origin: env.SITE_ORIGIN, cookie: 'jb_vid=%E0%A4%A; other=1' }, body: '{}' }, res);
+  assert.equal(res.statusCode, 200);
 });

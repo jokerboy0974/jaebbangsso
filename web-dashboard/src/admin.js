@@ -540,21 +540,38 @@ function populateBroadcast(broadcast) {
 // 하루 송출 시간을 다 쓴다고 할 때 한 달(등교일 22일) 동안 저장소가 주고받는 양을 어림한다.
 // 사진 1장은 저장소에 한 번 쓰이고 1초에 한 번 읽힌다(글자로 바꿔 넣어 1.37배). 명령은 1초에 약 3.5회.
 let lastPhotoBytes = 0;
+// 보는 사람이 없어도 드는 명령(한 달): 열려 있는 동안 파이가 5초마다 "보는 사람이 있는지" 묻고 30초마다 신호를 보낸다.
+// 하루 종일 1분마다 상태를 확인하고, 닫혀 있는 동안에는 5분마다 대기 신호를 보낸다. 각각 명령 1회.
+// 시간표를 켜면 열려 있는 시간이 줄어 이보다 적게 든다.
+function idleCommands() {
+  const minutesOfDay = (value) => { const m = /^(\d{1,2}):(\d{2})$/.exec(value || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };
+  const alwaysOpen = Boolean(settingsForm.querySelector('input[name="mode"][value="always_open"]:checked'));
+  let openSeconds = alwaysOpen ? 86400 : (minutesOfDay(closesInput.value) - minutesOfDay(opensInput.value)) * 60;
+  if (!Number.isFinite(openSeconds) || openSeconds <= 0) openSeconds = 9 * 3600;
+  const openDays = alwaysOpen ? 30 : 22;
+  return Math.round((openSeconds / 5 + openSeconds / 30) * openDays + (86400 / 60) * 30 + ((86400 - openSeconds) / 300) * 30);
+}
 function renderEstimate() {
   const minutes = Number(bcDailyInput.value);
   if (!Number.isFinite(minutes) || minutes <= 0) { bcEstimate.textContent = ''; return; }
   const seconds = minutes * 60 * 22;
-  const commands = Math.round((seconds * 3.5) / 10000);
+  const idle = idleCommands();
+  const commands = Math.round((seconds * 3.5 + idle) / 10000);
+  const idleText = `보는 사람이 없어도 드는 약 ${Math.round(idle / 10000)}만 회 포함`;
   if (!lastPhotoBytes) {
-    bcEstimate.textContent = `다 쓰면 한 달 명령 약 ${commands}만 회(무료 50만 회). 데이터 양은 사진이 한 번 올라온 뒤에 어림해 보여 줍니다.`;
+    bcEstimate.textContent = `다 쓰면 한 달 명령 약 ${commands}만 회(무료 50만 회, ${idleText}). 데이터 양은 사진이 한 번 올라온 뒤에 어림해 보여 줍니다.`
+      + (commands > 40 ? ' · 한도에 가깝습니다. 시간을 줄이세요.' : '');
     return;
   }
   const gb = (seconds * lastPhotoBytes * 1.37 * 2) / 1e9;
   const tight = gb > 8 || commands > 40;
-  bcEstimate.textContent = `지금 사진 크기(약 ${Math.round(lastPhotoBytes / 1024)} KB)로 다 쓰면 한 달 약 ${gb.toFixed(1)} GB(무료 10 GB) · 명령 약 ${commands}만 회(무료 50만 회)`
+  bcEstimate.textContent = `지금 사진 크기(약 ${Math.round(lastPhotoBytes / 1024)} KB)로 다 쓰면 한 달 약 ${gb.toFixed(1)} GB(무료 10 GB) · 명령 약 ${commands}만 회(무료 50만 회, ${idleText})`
     + (tight ? ' · 한도에 가깝습니다. 시간을 줄이거나 영상 높이·품질을 낮추세요.' : '');
 }
 bcDailyInput.addEventListener('input', renderEstimate);
+opensInput.addEventListener('input', renderEstimate);
+closesInput.addEventListener('input', renderEstimate);
+for (const radio of settingsForm.querySelectorAll('input[name="mode"]')) radio.addEventListener('change', renderEstimate);
 
 function renderBroadcastState(data) {
   const broadcast = data.broadcast || {};

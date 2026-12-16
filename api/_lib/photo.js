@@ -20,6 +20,34 @@ export const META_KEY = 'jb:latest_meta';
 export const META_TTL = 300;
 export const META_EVERY_MS = 10_000; // while photos flow, the summary (size, last seen) is rewritten this often
 
+// While the site is closed the Pi keeps its camera off and only says "waiting" every five minutes.
+export const STANDBY_KEY = 'jb:standby';
+export const STANDBY_TTL_SECONDS = 900;
+export const STANDBY_ALIVE_SECONDS = 360; // a waiting note this recent means the Pi is there (one beat plus a margin)
+
+/**
+ * Whether the Pi was heard from recently: a normal beat within `staleSeconds`, or a waiting note
+ * from the time the site was closed. Without the second part every reopening (the start of each
+ * break) would look like "camera disconnected" until the Pi's first normal beat.
+ */
+export function deviceSeen(rawMeta, rawStandby, staleSeconds, nowMs) {
+  let meta = null;
+  try {
+    meta = rawMeta ? JSON.parse(rawMeta) : null;
+  } catch {
+    meta = null;
+  }
+  if (!meta || typeof meta !== 'object') meta = null;
+  const beatAt = meta && Number(meta.lastSeenAt) > 0 ? Number(meta.lastSeenAt) : null;
+  const standbyNumber = Number(rawStandby);
+  const standbyAt = Number.isFinite(standbyNumber) && standbyNumber > 0 ? standbyNumber : null;
+  const fresh = beatAt !== null && nowMs - beatAt <= staleSeconds * 1000;
+  const waiting = standbyAt !== null && nowMs - standbyAt <= STANDBY_ALIVE_SECONDS * 1000;
+  // The moment the Pi was last heard from, whichever way.
+  const lastSeenAt = Math.max(beatAt || 0, waiting ? standbyAt : 0) || null;
+  return { meta, lastSeenAt, stale: !(fresh || waiting) };
+}
+
 export const POLICY_SHARE_MS = 5000; // how long a handler reuses the settings it just read
 
 export const COUNT_EVERY = 15; // count sending time once per this many photos (one store command, not fifteen)

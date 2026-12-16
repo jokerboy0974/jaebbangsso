@@ -158,9 +158,12 @@ export function createAdminHandler(deps = {}) {
         );
       }
 
+      // Counted before the password is looked at, so a burst of parallel guesses cannot slip past the limit.
+      // A correct login clears the count.
       const failKey = `jb:admin_fail:${getClientIpHash(req, env.WATCH_TOKEN_SECRET)}`;
-      const failCount = Number((await store.get(failKey)) || 0);
-      if (failCount >= ADMIN_LOGIN_MAX_FAILS) {
+      const attempts = await store.incr(failKey);
+      if (attempts === 1) await store.expire(failKey, ADMIN_LOGIN_WINDOW_SECONDS);
+      if (attempts > ADMIN_LOGIN_MAX_FAILS) {
         return sendJson(
           res,
           429,
@@ -189,8 +192,6 @@ export function createAdminHandler(deps = {}) {
       const userOk = safeEqual(username, expectedUser);
       const passOk = verifyPassword(password, env.ADMIN_PASSWORD_HASH);
       if (!(userOk && passOk)) {
-        await store.incr(failKey);
-        await store.expire(failKey, ADMIN_LOGIN_WINDOW_SECONDS);
         return sendJson(
           res,
           401,

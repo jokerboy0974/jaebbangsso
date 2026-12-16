@@ -7,6 +7,8 @@ import {
   META_TTL,
   PHOTO_KEY,
   PHOTO_TTL,
+  STANDBY_KEY,
+  STANDBY_TTL_SECONDS,
   USED_TTL,
   WANT_KEY,
   limitUnits,
@@ -17,8 +19,6 @@ import {
 
 const MAX_FRAME_BYTES = 512 * 1024;
 const MAX_INVENTORY_HEADER = 8192;
-const STANDBY_KEY = 'jb:standby';
-const STANDBY_TTL_SECONDS = 900;
 
 export function parseInventoryHeader(rawHeader) {
   if (!rawHeader || typeof rawHeader !== 'string' || rawHeader.length > MAX_INVENTORY_HEADER) {
@@ -55,7 +55,7 @@ export function parseInventoryHeader(rawHeader) {
 export function createDeviceFrameHandler(deps = {}) {
   // Kept between requests of one running copy of this function. Losing it only costs a few extra store commands.
   const readPolicy = sharedPolicy(getPolicy);
-  const state = { count: 0, overDate: null, metaAt: -Infinity, metaSig: '' };
+  const state = { count: 0, overDate: null, metaAt: -Infinity, metaSig: '', meta: null, standby: false };
 
   return async function handler(req, res) {
     const env = deps.env || process.env;
@@ -93,17 +93,24 @@ export function createDeviceFrameHandler(deps = {}) {
       // The site is closed, so the Pi keeps its camera device off and only says it is waiting.
       // Whatever photo was left goes now, not three seconds from now.
       await store.set(STANDBY_KEY, String(currentMs), { ex: STANDBY_TTL_SECONDS });
-      await store.del(PHOTO_KEY);
+      // Only on the first waiting note; after that there is nothing left to remove.
+      if (!state.standby) await store.del(PHOTO_KEY);
+      state.standby = true;
       return sendJson(res, 200, { ok: true, heartbeat: true, standby: true }, noStore);
     }
 
     if (isHeartbeat) {
       // Nobody is watching, so no photo comes; the Pi only says it is alive and ready.
-      let meta = null;
-      try {
-        meta = JSON.parse((await store.get(META_KEY)) || 'null');
-      } catch {
-        meta = null;
+      // The summary is remembered between beats, so a beat is one store command; it is read
+      // from the store only when this copy of the function has just started.
+      state.standby = false;
+      let meta = state.meta;
+      if (!meta) {
+        try {
+          meta = JSON.parse((await store.get(META_KEY)) || 'null');
+        } catch {
+          meta = null;
+        }
       }
       if (!meta || typeof meta !== 'object') {
         meta = { seq: 0, capturedAt: null, width: 0, height: 0, sample: false, bytes: 0, inventory: null, broadcastApplied: null };
@@ -112,6 +119,7 @@ export function createDeviceFrameHandler(deps = {}) {
       if (inventory) meta.inventory = inventory;
       if (broadcastApplied !== null) meta.broadcastApplied = broadcastApplied;
       await store.set(META_KEY, JSON.stringify(meta), { ex: META_TTL });
+      state.meta = meta;
       state.metaAt = -Infinity;
       return sendJson(res, 200, { ok: true, heartbeat: true }, noStore);
     }
@@ -147,6 +155,7 @@ export function createDeviceFrameHandler(deps = {}) {
       return sendJson(res, 200, { ok: true, over: true }, noStore);
     }
     state.count += 1;
+    state.standby = false;
 
     // The newest photo replaces the one before it. It is the only one the site holds.
     await store.set(PHOTO_KEY, packPhoto(capturedAt, body), { ex: PHOTO_TTL });
@@ -170,6 +179,7 @@ export function createDeviceFrameHandler(deps = {}) {
         broadcastApplied,
       };
       await store.set(META_KEY, JSON.stringify(meta), { ex: META_TTL });
+      state.meta = meta;
     }
 
     return sendJson(res, 200, { ok: true, bytes: body.length }, noStore);

@@ -1,6 +1,7 @@
 import { getStore } from './_lib/store.js';
-import { getBroadcast, getPolicy, isOpenNow, nextChangeAt, sendJson } from './_lib/policy.js';
+import { SETTINGS_KEY, getBroadcast, isOpenNow, nextChangeAt, policyFromRaw, sendJson } from './_lib/policy.js';
 import { getAccess } from './_lib/access.js';
+import { META_KEY, STANDBY_KEY, deviceSeen } from './_lib/photo.js';
 
 export function createStatusHandler(deps = {}) {
   return async function handler(req, res) {
@@ -13,23 +14,14 @@ export function createStatusHandler(deps = {}) {
     }
 
     const currentMs = now();
-    const policy = await getPolicy(store, env);
+    // One store command for everything this answer needs.
+    const [rawSettings, rawMeta, rawStandby] = await store.mget([SETTINGS_KEY, META_KEY, STANDBY_KEY]);
+    const policy = policyFromRaw(rawSettings, env);
     const { open, reason } = isOpenNow(policy, new Date(currentMs));
 
-    let meta = null;
-    const rawMeta = await store.get('jb:latest_meta');
-    if (rawMeta) {
-      try {
-        meta = JSON.parse(rawMeta);
-      } catch {
-        meta = null;
-      }
-    }
-
-    const lastSeenAt = meta?.lastSeenAt || null;
+    const { meta, lastSeenAt, stale } = deviceSeen(rawMeta, rawStandby, policy.staleSeconds, currentMs);
     const capturedAt = meta?.capturedAt || null;
     const ageSeconds = lastSeenAt ? Math.max(0, Math.floor((currentMs - lastSeenAt) / 1000)) : null;
-    const stale = !meta || ageSeconds === null || ageSeconds > policy.staleSeconds;
 
     return sendJson(
       res,
