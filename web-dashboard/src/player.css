@@ -21,8 +21,9 @@
 .player-panel svg { flex: none; }
 .player-panel .emoji { display: inline-block; font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; font-style: normal; font-weight: 400; letter-spacing: 0; }
 
+/* width를 적어 두지 않으면 아이폰(WebKit)이 최소 높이에 비율을 곱해 폭을 늘린다(250px → 444px). 그러면 화면 옆으로 빠져나온다. */
 .player {
-  position: relative; aspect-ratio: 16 / 9; min-height: 300px; max-height: max(300px, 58vh);
+  position: relative; width: 100%; min-width: 0; aspect-ratio: 16 / 9; min-height: 300px; max-height: max(300px, 58vh);
   border: 1px solid #e2e9e2; border-radius: 8px; background: #eff2ee;
   overflow: hidden; isolation: isolate;
   transition: background-color .45s ease, border-color .45s ease;
@@ -122,7 +123,7 @@
 
 @media (max-width: 600px) {
   .player-panel { padding: 10px 10px 12px; gap: 10px; }
-  .player { min-height: 250px; }
+  .player { aspect-ratio: 3 / 4; min-height: 250px; max-height: max(250px, 62vh); }   /* 카메라 사진이 세로로 길다 */
   .player .stage { padding: 14px; gap: 9px; }
   .player .stage-action { width: 58px; height: 58px; }
   .player .stage-action svg { width: 28px; height: 28px; }
