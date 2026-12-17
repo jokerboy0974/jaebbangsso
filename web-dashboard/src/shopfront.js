@@ -706,7 +706,8 @@ async function tick() {
   try {
     // 응답이 오지 않는 요청 하나가 뒤의 사진을 모두 막지 않도록 기다리는 시간에 끝을 둔다.
     const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(FRAME_TIMEOUT) : undefined;
-    response = await fetch(`/api/frame?k=${encodeURIComponent(viewKey)}`, { cache: 'no-store', credentials: 'omit', signal });
+    // 쿠키를 함께 보낸다. 빼면 Vercel 방어막의 확인을 통과한 브라우저도 사진만 403이 된다.
+    response = await fetch(`/api/frame?k=${encodeURIComponent(viewKey)}`, { cache: 'no-store', credentials: 'same-origin', signal });
     if (response.ok) blob = await response.blob();
   } catch {}
   if (fetchingFor === mine) fetchingFor = -1;
