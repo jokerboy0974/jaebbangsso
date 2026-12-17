@@ -173,6 +173,7 @@ let generation = 0;           // 화면 받기 번호. 바뀌면 이전 응답�
 let busy = false, opening = false, pending = false, statusBusy = false;
 let pollTimer = 0, connectTimer = 0, pollingFor = -1, fetchingFor = -1;
 let statusFails = 0, pollFails = 0, misses = 0, statusAt = 0;
+let lastShot = '', shiftedAt = 0;   // 마지막으로 받은 사진의 촬영 시각, 받는 박자를 늦춘 때
 let photoUrl = '';                 // 지금 화면에 떠 있는 사진(이 화면의 메모리에만 있다). 새 사진이 오면 버린다
 let viewKey = '', viewKeyAt = 0;   // 사진을 받을 때 붙이는 열쇠와 받은 때. 서버가 시청권과 함께 준다
 let renewing = false;
@@ -192,6 +193,9 @@ let shownView = null, shownIcon = null, shownFull = null, shownDetail = null, sh
 const HIDE_AFTER = 3000;
 const CONNECT_TIMEOUT = 12000; // 보는 사람이 생겨야 파이가 사진을 보내기 시작하므로 첫 장은 몇 초 걸린다
 const FRAME_EVERY = 1000;     // 1초에 한 장
+// 파이도 1초마다 올리되 몇 장에 한 번은 조금 늦는다. 하필 그 순간에 받는 사람은 같은 사진을 또 받고 다음 장을 건너뛴다.
+// 그래서 같은 사진이 또 오면 받는 때를 이만큼 늦춰 박자를 비킨다. 잇달아 늦추지는 않는다.
+const SHIFT_BY = 300, SHIFT_REST = 5000;
 const MISS_LIMIT = 6;         // 보는 중에 이만큼 잇달아 사진이 없으면 까닭을 묻는다
 const STATUS_WHILE_LIVE = 10000;
 const MIN_GRANT_SECONDS = 5;  // 하루 남은 시간이 이보다 적으면 서버가 새로 열어 주지 않는다
@@ -590,6 +594,8 @@ function openFrames() {
   opening = true;
   pollFails = 0;
   misses = 0;
+  lastShot = '';
+  shiftedAt = -SHIFT_REST;
   statusAt = now();
   const mine = ++generation;
   clearInterval(pollTimer);
@@ -694,6 +700,18 @@ async function checkStatus(mine) {
   render();
 }
 
+// 다음 사진부터 받는 때를 SHIFT_BY 만큼 늦춘다. 그 뒤로는 다시 1초마다 받는다.
+function shiftBeat(mine, startedAt) {
+  if (now() - shiftedAt < SHIFT_REST) return;
+  shiftedAt = now();
+  clearInterval(pollTimer);
+  pollTimer = setTimeout(() => {
+    if (mine !== generation) return;
+    pollTimer = setInterval(tick, FRAME_EVERY);
+    tick();
+  }, Math.max(0, startedAt + FRAME_EVERY + SHIFT_BY - now()));
+}
+
 // 보는 동안 1초마다: 가장 새 사진 한 장을 받는다. 주소는 열쇠만 붙인 고정 경로이고, 브라우저에 저장하지 않는다.
 async function tick() {
   if (!(view === 'live' || opening)) return;
@@ -702,6 +720,7 @@ async function tick() {
   if (now() - statusAt > STATUS_WHILE_LIVE) checkStatus(mine);
   if (fetchingFor === mine || !viewKey) return;          // 앞의 요청이 아직 끝나지 않았으면 이번은 건너뛴다
   fetchingFor = mine;
+  const startedAt = now();
   let response = null, blob = null;
   try {
     // 응답이 오지 않는 요청 하나가 뒤의 사진을 모두 막지 않도록 기다리는 시간에 끝을 둔다.
@@ -712,7 +731,14 @@ async function tick() {
   } catch {}
   if (fetchingFor === mine) fetchingFor = -1;
   if (mine !== generation) return;
-  if (blob && blob.size > 0) { pollFails = 0; misses = 0; showPhoto(blob, mine); return; }
+  if (blob && blob.size > 0) {
+    pollFails = 0; misses = 0;
+    const shot = response.headers.get('x-captured-at') || '';
+    if (shot && shot === lastShot) shiftBeat(mine, startedAt);
+    lastShot = shot;
+    showPhoto(blob, mine);
+    return;
+  }
   if (!response) {                                       // 서버에 닿지 못했다
     if (++pollFails >= 5) { holdTicket(); closeFrames(); leaveFullscreen(); dropImage(); setView('error', '잠시 뒤에 다시 시도해 주세요.'); tellPause(); }
     return;
